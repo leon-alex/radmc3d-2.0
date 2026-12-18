@@ -2114,12 +2114,13 @@ function find_dust_kappa_interpol(freq,ispec,temp,iabs,iscat,igfact)
         !
         nfr  = dust_kappa_arrays(ispec)%nrfreq
         if((freq-dust_kappa_arrays(ispec)%freq(nfr))*                   &
-           (freq-dust_kappa_arrays(ispec)%freq(1)).lt.0.d0) then
+           (freq-dust_kappa_arrays(ispec)%freq(1)).le.0.d0) then
            !
            ! Yes, the freq lies within the boundaries.
            !
            call hunt(dust_kappa_arrays(ispec)%freq,                     &
                      dust_kappa_arrays(ispec)%nrfreq,freq,inu)
+           if(inu.eq.nfr) inu = nfr - 1
            if((inu.lt.1).or.(inu.ge.dust_kappa_arrays(ispec)%nrfreq)) stop 8201
            eps = (freq-dust_kappa_arrays(ispec)%freq(inu)) /            &
                  (dust_kappa_arrays(ispec)%freq(inu+1)-                 &
@@ -2400,7 +2401,7 @@ subroutine find_dust_alignfact_interpol(freq,mu,ispec,iabs,iscat,  &
            imu = nmu-1
         endif
      endif
-     if((imu.lt.1).or.(imu.gt.nmu)) stop 8202
+     if((imu.lt.1).or.(imu.ge.nmu)) stop 8202
      epsmu = (mu-dust_kappa_arrays(ispec)%alignmu(imu)) /            &
               (dust_kappa_arrays(ispec)%alignmu(imu+1)-              &
                dust_kappa_arrays(ispec)%alignmu(imu))
@@ -2497,7 +2498,9 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
   ! E=E1 + I*E2 IS THE SQUARE OF THE COMPLEX REFRACTIVE INDEX.
   ! THE REFRACTIVE INDEX IS GIVEN BY SUBROUTINE 'EPS'
   !                         
-  COMPLEX*16 E,RM,Y,ZN,ZN1,ZN2,AN(700000),C,A,B,AO,RRAT,A1,ANM1,BNM1
+  COMPLEX*16 E,RM,Y,ZN,ZN1,ZN2,C,A,B,AO,RRAT,A1,ANM1,BNM1,INV_Y,INV_RM
+  COMPLEX*16, ALLOCATABLE :: AN(:)
+  DOUBLE PRECISION INV_X
   X=6.2831853*RAD/LAM
   E=DCMPLX(E1,-E2)
   E=E**2.
@@ -2535,6 +2538,10 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
   !
   if (ntot.le.700000) then    ! go ahead with full Mie theory
      !
+     ALLOCATE(AN(NTOT))
+     INV_X  = 1.d0 / X
+     INV_Y  = (1.d0, 0.d0) / Y
+     INV_RM = (1.d0, 0.d0) / RM
      AN(NTOT)=DCMPLX(0,0)
      SUME=0.
      SUMS=0.
@@ -2544,14 +2551,12 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
      PSG2=0.
      NTOTA=NTOT
 100  P=DFLOAT(NTOTA)
-     AN(NTOTA-1)=P/Y-(1./(P/Y+AN(NTOTA)))
+     AN(NTOTA-1)=P*INV_Y-(1.d0/(P*INV_Y+AN(NTOTA)))
      NTOTA=NTOTA-1
      IF(NTOTA.EQ.1) GOTO 101
      GOTO 100
 101  AO1=DSIN(EN1*X)*DCOS(EN1*X)
      EN2P=-EN2
-     !      IF(EN2P*X.GE.44.)WRITE(6,*)'EN2P,X,LAM,RAD,E1,E2',EN2P,X,LAM,
-     !     >RAD,E1,E2
      if(EN2P*X.GE.350.) then
         AO=dcmplx(0.0,1.0)
      else
@@ -2560,19 +2565,19 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
         AO=DCMPLX(AO1,AO2)
         AO=AO/AO3
      endif
-     A1=-1./Y+(1./(1./Y-AO))
+     A1=-INV_Y+(1.d0/(INV_Y-AO))
      RRAT=A1/AN(1)
-     f=2.0/(x*x)
+     f=2.0*INV_X*INV_X
      DO  N=1,NTOT
         AN(N)=AN(N)*RRAT
      ENDDO
      DO N=1,NTOT
         P=DFLOAT(N)
-        ZN=DFLOAT(2*N-1)*ZN1/X-ZN2
-        C=AN(N)/RM+P/X
+        ZN=DFLOAT(2*N-1)*ZN1*INV_X-ZN2
+        C=AN(N)*INV_RM+P*INV_X
         A=C*DBLE(ZN)-DBLE(ZN1)
         A=A/(C*ZN-ZN1)
-        C=RM*AN(N)+P/X
+        C=RM*AN(N)+P*INV_X
         B=C*DBLE(ZN)-DBLE(ZN1)
         B=B/(C*ZN-ZN1)
         !
@@ -2581,14 +2586,9 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
         !
         PP=DFLOAT(2*N+1)
         !
-        PSS=PP*(A*dCONJG(A)+B*dCONJG(B))
+        PSS=PP*(DBLE(A)*DBLE(A)+DIMAG(A)*DIMAG(A)+DBLE(B)*DBLE(B)+DIMAG(B)*DIMAG(B))
         PSE=PP*DBLE(A+B)
         IF(N.GT.1)THEN
-           !
-           ! CALCULATE G USING FORMULA ON P.128 OF VAN DE HULST'S BOOK.
-           ! HAVE REPLACED N BY (N-1) IN THE FORMULA SO THAT WE CAN USE
-           ! PREVIOUS A(N) AND B(N) INSTEAD OF A(N+1) AND B(N+1)
-           !
            REN=DFLOAT(N)
            PPG1=(REN-1.)*(REN+1.)/REN
            PPG2=(2.*REN-1.)/((REN-1.)*REN)
@@ -2599,9 +2599,6 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
         SUMS=SUMS+PSS
         SUMG1=SUMG1+PSG1
         SUMG2=SUMG2+PSG2
-        D1=ABS(PSE/SUME)
-        D2=ABS(PSS/SUMS)
-        !        IF(D1.LT.1.E-7.AND.D2.LT.1.E-7) GO TO 5
         PT=ABS(PSS/PP)
         IF(PT.LE.1.E-20) GOTO 5
         !
@@ -2612,11 +2609,12 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
         ZN2=ZN1
         ZN1=ZN
      ENDDO
-5    F=2.0/(X*X)
+5    F=2.0*INV_X*INV_X
      QEX=F*SUME
      QSC=F*SUMS
      QAB=F*(SUME-SUMS)
      G=2.0*F*(SUMG1+SUMG2)/QSC
+     DEALLOCATE(AN)
      RETURN
   else
      !
