@@ -98,6 +98,16 @@ doubleprecision, allocatable :: amrray_finegrid_sinp1(:,:)
 doubleprecision, allocatable :: amrray_finegrid_sinp2(:,:)
 doubleprecision, allocatable :: amrray_finegrid_cosp1(:,:)
 doubleprecision, allocatable :: amrray_finegrid_cosp2(:,:)
+doubleprecision, allocatable :: amrray_finegrid_rsq(:,:)
+doubleprecision, allocatable :: amrray_finegrid_th(:,:,:)
+doubleprecision, allocatable :: amrray_finegrid_ph(:,:,:)
+logical, allocatable :: amrray_finegrid_topquad(:,:)
+logical :: amrray_leaf_flat_ready = .false.
+integer :: amrray_leaf_nmax = 0, amrray_node_nmax = 0
+integer, allocatable :: amrray_leaf_info(:,:)
+doubleprecision, allocatable :: amrray_leaf_bounds(:,:)
+integer, allocatable :: amrray_node_child(:,:)
+doubleprecision, allocatable :: amrray_node_xc(:,:)
 
 doubleprecision :: amrray_sint1,amrray_sint2,amrray_cost1,amrray_cost2
 doubleprecision :: amrray_sinp1,amrray_sinp2,amrray_cosp1,amrray_cosp2
@@ -108,6 +118,8 @@ doubleprecision, allocatable :: amrray_spheres_r(:),amrray_spheres_pos(:,:)
 logical, allocatable :: amrray_spheres_outsidegrid(:)
 integer, allocatable :: amrray_spheres_sphidx(:)
 logical :: amrray_spheres_flag
+doubleprecision :: amrray_last_dirx=1d99, amrray_last_diry=1d99, amrray_last_dirz=1d99
+doubleprecision :: amrray_inv_dirx=0.d0, amrray_inv_diry=0.d0, amrray_inv_dirz=0.d0
 
 
 !$OMP THREADPRIVATE(amrray_icross)
@@ -119,6 +131,7 @@ logical :: amrray_spheres_flag
 !                     run and the OpenMP multi-thread run, which led to the discovery of this bug.
 ! BUGFIX 2023.08.20b: Removed the threadprivate for thetagrid_cross_equator.
 !$OMP THREADPRIVATE(amrray_ispherehit)
+!$OMP THREADPRIVATE(amrray_last_dirx,amrray_last_diry,amrray_last_dirz,amrray_inv_dirx,amrray_inv_diry,amrray_inv_dirz)
 
 !doubleprecision :: pi,pihalf,twopi
 !parameter(pi=3.141592653589793238d0)
@@ -159,6 +172,10 @@ implicit none
 logical :: selfcheck,ok
 logical,optional :: eqmirror
 integer :: i,ib,ierr,nn,ilevel
+integer :: nleaf_hi,idx_leaf,idir_nb,il_nb,n_nodes,inod,ix_c,iy_c,iz_c,bidx,slot_c
+integer :: ncx_l,ncy_l,ncz_l
+integer, allocatable :: branch_to_node(:)
+type(amr_branch), pointer :: leaf_p,nbr_p,ch_p
 doubleprecision :: theta1,theta2,phi1,phi2
 !
 ! Translate the complex amr_coordsystem into a simple:
@@ -542,6 +559,18 @@ if(amrray_icoord.eq.1) then
       write(stdo,*) 'ERROR in AMRRay Module: Could not allocate amrray_finegrid_cosp2 array'
       stop 
    endif
+   if(allocated(amrray_finegrid_rsq)) deallocate(amrray_finegrid_rsq)
+   allocate(amrray_finegrid_rsq(1:amr_nxyzfmax+1,0:amr_levelmax),STAT=ierr)
+   if(allocated(amrray_finegrid_th)) deallocate(amrray_finegrid_th)
+   allocate(amrray_finegrid_th(1:4,1:amr_nxyzfmax,0:amr_levelmax),STAT=ierr)
+   if(allocated(amrray_finegrid_ph)) deallocate(amrray_finegrid_ph)
+   allocate(amrray_finegrid_ph(1:4,1:amr_nxyzfmax,0:amr_levelmax),STAT=ierr)
+   if(allocated(amrray_finegrid_topquad)) deallocate(amrray_finegrid_topquad)
+   allocate(amrray_finegrid_topquad(1:amr_nxyzfmax,0:amr_levelmax),STAT=ierr)
+   if(ierr.ne.0) then
+      write(stdo,*) 'ERROR in AMRRay Module: Could not allocate packed spherical finegrid arrays'
+      stop
+   endif
    !
    ! Pre-compute sin(theta) and cos(theta) for grid edges.
    !
@@ -574,6 +603,13 @@ if(amrray_icoord.eq.1) then
    !
    do ilevel=0,amr_levelmax
       !
+      ! Precompute squared radii r_i^2
+      !
+      nn = amr_grid_nx*(2**ilevel) + 1
+      do i=1,nn
+         amrray_finegrid_rsq(i,ilevel) = amr_finegrid_xi(i,1,ilevel)**2
+      enddo
+      !
       ! Do the loop over theta
       !
       if(amr_ydim.eq.1) then
@@ -589,9 +625,11 @@ if(amrray_icoord.eq.1) then
          if(amr_finegrid_xi(i,2,ilevel).lt.pihalf) then
             theta1 = amr_finegrid_xi(i,2,ilevel)
             theta2 = amr_finegrid_xi(i+1,2,ilevel)
+            amrray_finegrid_topquad(i,ilevel) = .true.
          else
             theta1 = amr_finegrid_xi(i+1,2,ilevel)
             theta2 = amr_finegrid_xi(i,2,ilevel)
+            amrray_finegrid_topquad(i,ilevel) = .false.
          endif
          if(theta1.eq.pihalf) stop 8993
          !
@@ -612,10 +650,14 @@ if(amrray_icoord.eq.1) then
             amrray_finegrid_sintsq1(i,ilevel) = 0.d0
             amrray_finegrid_costsq1(i,ilevel) = 1.d0
          endif
-         if(theta2.eq.pi) then
-            amrray_finegrid_sintsq2(i,ilevel) = 0.d0
-            amrray_finegrid_costsq2(i,ilevel) = -1.d0
+         if(theta1.eq.pi) then
+            amrray_finegrid_sintsq1(i,ilevel) = 0.d0
+            amrray_finegrid_costsq1(i,ilevel) = 1.d0
          endif
+         amrray_finegrid_th(1,i,ilevel) = amrray_finegrid_sintsq1(i,ilevel)
+         amrray_finegrid_th(2,i,ilevel) = amrray_finegrid_costsq1(i,ilevel)
+         amrray_finegrid_th(3,i,ilevel) = amrray_finegrid_sintsq2(i,ilevel)
+         amrray_finegrid_th(4,i,ilevel) = amrray_finegrid_costsq2(i,ilevel)
       enddo
       !
       ! Do the loop over phi
@@ -638,9 +680,153 @@ if(amrray_icoord.eq.1) then
          amrray_finegrid_sinp2(i,ilevel)   = sin(phi2)
          amrray_finegrid_cosp1(i,ilevel)   = cos(phi1)
          amrray_finegrid_cosp2(i,ilevel)   = cos(phi2)
+         amrray_finegrid_ph(1,i,ilevel)    = amrray_finegrid_sinp1(i,ilevel)
+         amrray_finegrid_ph(2,i,ilevel)    = amrray_finegrid_cosp1(i,ilevel)
+         amrray_finegrid_ph(3,i,ilevel)    = amrray_finegrid_sinp2(i,ilevel)
+         amrray_finegrid_ph(4,i,ilevel)    = amrray_finegrid_cosp2(i,ilevel)
       enddo
    enddo
    !
+endif
+!
+! Build flat contiguous leaf geometry & neighbor table for Cartesian AMR trees
+! Layout per leafindex: (1:3)=ixyzf, (4)=level (-1 if unused), (5:10)=6 face neighbors
+!   nbr > 0 : leafindex of neighbor leaf
+!   nbr == 0: domain boundary (outside grid)
+!   nbr < 0 : refined nodal branch (descend via amrray_find_subcell)
+!
+amrray_leaf_flat_ready = .false.
+amrray_leaf_nmax = 0
+amrray_node_nmax = 0
+if(allocated(amrray_leaf_info)) deallocate(amrray_leaf_info)
+if(allocated(amrray_leaf_bounds)) deallocate(amrray_leaf_bounds)
+if(allocated(amrray_node_child)) deallocate(amrray_node_child)
+if(allocated(amrray_node_xc)) deallocate(amrray_node_xc)
+if((amrray_icoord.eq.0).and.amr_tree_present.and.allocated(amr_index_to_leaf).and.allocated(amr_theleafs)) then
+   !
+   ! Build flat nodal octree (zero-pointer refined neighbor descent)
+   !
+   n_nodes = 0
+   if(allocated(amr_thebranches).and.(amr_nrbranches.gt.0)) then
+      allocate(branch_to_node(1:amr_nrbranches),STAT=ierr)
+      if(ierr.eq.0) then
+         branch_to_node(:) = 0
+         do i=1,amr_nrbranches
+            leaf_p => amr_thebranches(i)%link
+            if(.not.associated(leaf_p)) cycle
+            if(.not.leaf_p%leaf) then
+               bidx = leaf_p%branchindex
+               if((bidx.ge.1).and.(bidx.le.amr_nrbranches)) then
+                  n_nodes = n_nodes + 1
+                  branch_to_node(bidx) = n_nodes
+               endif
+            endif
+         enddo
+         if(n_nodes.gt.0) then
+            allocate(amrray_node_xc(1:3,1:n_nodes),amrray_node_child(1:8,1:n_nodes),STAT=ierr)
+            if(ierr.eq.0) then
+               amrray_node_xc(:,:)    = 0.d0
+               amrray_node_child(:,:) = 0
+               ncx_l = 1 + amr_xdim
+               ncy_l = 1 + amr_ydim
+               ncz_l = 1 + amr_zdim
+               do i=1,amr_nrbranches
+                  leaf_p => amr_thebranches(i)%link
+                  if(.not.associated(leaf_p)) cycle
+                  if(leaf_p%leaf) cycle
+                  bidx = leaf_p%branchindex
+                  if((bidx.lt.1).or.(bidx.gt.amr_nrbranches)) cycle
+                  inod = branch_to_node(bidx)
+                  if(inod.le.0) cycle
+                  amrray_node_xc(1,inod) = amr_finegrid_xc(leaf_p%ixyzf(1),1,leaf_p%level)
+                  amrray_node_xc(2,inod) = amr_finegrid_xc(leaf_p%ixyzf(2),2,leaf_p%level)
+                  amrray_node_xc(3,inod) = amr_finegrid_xc(leaf_p%ixyzf(3),3,leaf_p%level)
+                  if(associated(leaf_p%child)) then
+                     do iz_c=1,ncz_l
+                        do iy_c=1,ncy_l
+                           do ix_c=1,ncx_l
+                              ch_p => leaf_p%child(ix_c,iy_c,iz_c)%link
+                              if(associated(ch_p)) then
+                                 slot_c = ix_c + 2*(iy_c-1) + 4*(iz_c-1)
+                                 if(ch_p%leaf) then
+                                    amrray_node_child(slot_c,inod) = ch_p%leafindex
+                                 else
+                                    amrray_node_child(slot_c,inod) = -branch_to_node(ch_p%branchindex)
+                                 endif
+                              endif
+                           enddo
+                        enddo
+                     enddo
+                  endif
+               enddo
+               amrray_node_nmax = n_nodes
+            else
+               if(allocated(amrray_node_xc)) deallocate(amrray_node_xc)
+               if(allocated(amrray_node_child)) deallocate(amrray_node_child)
+               n_nodes = 0
+            endif
+         endif
+      endif
+   endif
+   !
+   nleaf_hi = amr_nrleafs_max
+   do i=1,amr_nrleafs
+      if(associated(amr_theleafs(i)%link)) then
+         idx_leaf = amr_theleafs(i)%link%leafindex
+         if(idx_leaf.gt.nleaf_hi) nleaf_hi = idx_leaf
+      endif
+   enddo
+   if(nleaf_hi.gt.0) then
+      allocate(amrray_leaf_info(1:10,1:nleaf_hi),STAT=ierr)
+      if(ierr.eq.0) allocate(amrray_leaf_bounds(1:6,1:nleaf_hi),STAT=ierr)
+      if(ierr.eq.0) then
+         amrray_leaf_info(:,:) = 0
+         amrray_leaf_info(4,:) = -1
+         amrray_leaf_bounds(:,:) = 0.d0
+         do i=1,amr_nrleafs
+            leaf_p => amr_theleafs(i)%link
+            if(.not.associated(leaf_p)) cycle
+            idx_leaf = leaf_p%leafindex
+            if((idx_leaf.lt.1).or.(idx_leaf.gt.nleaf_hi)) cycle
+            amrray_leaf_info(1,idx_leaf) = leaf_p%ixyzf(1)
+            amrray_leaf_info(2,idx_leaf) = leaf_p%ixyzf(2)
+            amrray_leaf_info(3,idx_leaf) = leaf_p%ixyzf(3)
+            amrray_leaf_info(4,idx_leaf) = leaf_p%level
+            amrray_leaf_bounds(1,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(1),   1, leaf_p%level)
+            amrray_leaf_bounds(2,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(1)+1, 1, leaf_p%level)
+            amrray_leaf_bounds(3,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(2),   2, leaf_p%level)
+            amrray_leaf_bounds(4,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(2)+1, 2, leaf_p%level)
+            amrray_leaf_bounds(5,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(3),   3, leaf_p%level)
+            amrray_leaf_bounds(6,idx_leaf) = amr_finegrid_xi(leaf_p%ixyzf(3)+1, 3, leaf_p%level)
+            do idir_nb=1,3
+               do il_nb=1,2
+                  nbr_p => leaf_p%neighbor(il_nb,idir_nb)%link
+                  if(.not.associated(nbr_p)) then
+                     amrray_leaf_info(4 + 2*(idir_nb-1) + il_nb, idx_leaf) = 0
+                  elseif(nbr_p%leaf) then
+                     amrray_leaf_info(4 + 2*(idir_nb-1) + il_nb, idx_leaf) = nbr_p%leafindex
+                  elseif((amrray_node_nmax.gt.0).and.(nbr_p%branchindex.ge.1).and. &
+                         (nbr_p%branchindex.le.amr_nrbranches)) then
+                     inod = branch_to_node(nbr_p%branchindex)
+                     if(inod.gt.0) then
+                        amrray_leaf_info(4 + 2*(idir_nb-1) + il_nb, idx_leaf) = -inod
+                     else
+                        amrray_leaf_info(4 + 2*(idir_nb-1) + il_nb, idx_leaf) = -1
+                     endif
+                  else
+                     amrray_leaf_info(4 + 2*(idir_nb-1) + il_nb, idx_leaf) = -1
+                  endif
+               enddo
+            enddo
+         enddo
+         amrray_leaf_nmax = nleaf_hi
+         amrray_leaf_flat_ready = .true.
+      else
+         if(allocated(amrray_leaf_info)) deallocate(amrray_leaf_info)
+         if(allocated(amrray_leaf_bounds)) deallocate(amrray_leaf_bounds)
+      endif
+   endif
+   if(allocated(branch_to_node)) deallocate(branch_to_node)
 endif
 amrray_initialized = 12345
 end subroutine amrray_initialize
@@ -1244,11 +1430,567 @@ end subroutine amrray_find_subcell
 !                      if -1:  Left sphere
 !                      if >0:  Hit sphere nr ispherehit.
 !--------------------------------------------------------------------------
+!--------------------------------------------------------------------------
+!   SPECIALIZED FAST STEPPER: REGULAR 3D CARTESIAN GRID
+!   Compact write-free inside-cell stepper with precomputed inv_dir.
+!--------------------------------------------------------------------------
+subroutine amrray_step_cart_reg(ray_dsend,                             &
+                ray_cart_x,ray_cart_y,ray_cart_z,                      &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,             &
+                invdx,invdy,invdz,                                     &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived)
+implicit none
+doubleprecision, intent(in) :: ray_dsend,ray_cart_dirx,ray_cart_diry,ray_cart_dirz
+doubleprecision, intent(in) :: invdx,invdy,invdz
+doubleprecision, intent(inout) :: ray_cart_x,ray_cart_y,ray_cart_z
+integer, intent(in) :: ray_indexcurr
+integer, intent(out) :: ray_indexnext
+doubleprecision, intent(out) :: ray_ds
+logical, intent(out) :: arrived
+!
+doubleprecision :: x,y,z,dx,dy,dz,x1,x2,y1,y2,z1,z2
+doubleprecision :: dsx,dsy,dsz,ds_l,xyzdum
+integer :: ix,iy,iz,nx,ny,idir,icross,ix_n,iy_n,iz_n
+!
+amrray_ispherehit = 0
+nx = amr_grid_nx
+ny = amr_grid_ny
+ix = amrray_ix_curr
+iy = amrray_iy_curr
+iz = amrray_iz_curr
+if((ix.lt.1).or.(iy.lt.1).or.(iz.lt.1).or. &
+   (ix + ((iy - 1) + (iz - 1)*ny)*nx .ne. ray_indexcurr)) then
+   call amr_regular_get_ixyz(ray_indexcurr,ix,iy,iz)
+   amrray_ix_curr = ix
+   amrray_iy_curr = iy
+   amrray_iz_curr = iz
+endif
+!
+x1 = amr_finegrid_xi(ix,  1,0); x2 = amr_finegrid_xi(ix+1,1,0)
+y1 = amr_finegrid_xi(iy,  2,0); y2 = amr_finegrid_xi(iy+1,2,0)
+z1 = amr_finegrid_xi(iz,  3,0); z2 = amr_finegrid_xi(iz+1,3,0)
+x  = ray_cart_x; y  = ray_cart_y; z  = ray_cart_z
+dx = ray_cart_dirx; dy = ray_cart_diry; dz = ray_cart_dirz
+!
+100 continue
+if(dx.gt.0.d0) then
+   dsx = (x2 - x) * invdx
+elseif(dx.lt.0.d0) then
+   dsx = (x1 - x) * invdx
+else
+   dsx = 1d99
+endif
+if(dy.gt.0.d0) then
+   dsy = (y2 - y) * invdy
+elseif(dy.lt.0.d0) then
+   dsy = (y1 - y) * invdy
+else
+   dsy = 1d99
+endif
+if(dz.gt.0.d0) then
+   dsz = (z2 - z) * invdz
+elseif(dz.lt.0.d0) then
+   dsz = (z1 - z) * invdz
+else
+   dsz = 1d99
+endif
+!
+if((dsx.eq.dsy).or.(dsx.eq.dsz).or.(dsy.eq.dsz)) then
+   if((dsx.eq.dsy).and.(dsx.ne.1d99).and.(dsz.ge.dsx)) then
+      xyzdum = amr_finegrid_xc(ix,1,0)
+      if(x.lt.xyzdum) then
+         x = x + tiny*(abs(x)+(x2-x1)+2.03105d-95)
+      else
+         x = x - tiny*(abs(x)+(x2-x1)+2.03105d-95)
+      endif
+      goto 100
+   endif
+   if((dsx.eq.dsz).and.(dsx.ne.1d99).and.(dsy.ge.dsz)) then
+      xyzdum = amr_finegrid_xc(ix,1,0)
+      if(x.lt.xyzdum) then
+         x = x + tiny*(abs(x)+(x2-x1)+2.25671d-95)
+      else
+         x = x - tiny*(abs(x)+(x2-x1)+2.25671d-95)
+      endif
+      goto 100
+   endif
+   if((dsy.eq.dsz).and.(dsy.ne.1d99).and.(dsx.ge.dsy)) then
+      xyzdum = amr_finegrid_xc(iy,2,0)
+      if(y.lt.xyzdum) then
+         y = y + tiny*(abs(y)+(y2-y1)+2.55931d-95)
+      else
+         y = y - tiny*(abs(y)+(y2-y1)+2.55931d-95)
+      endif
+      goto 100
+   endif
+endif
+!
+if(dsx.lt.dsy) then
+   if(dsx.lt.dsz) then
+      idir = 1; ds_l = dsx
+   else
+      idir = 3; ds_l = dsz
+   endif
+else
+   if(dsy.lt.dsz) then
+      idir = 2; ds_l = dsy
+   else
+      idir = 3; ds_l = dsz
+   endif
+endif
+!
+if(ds_l.gt.ray_dsend) then
+   ds_l = ray_dsend
+   idir = 0
+endif
+ray_ds = ds_l
+!
+select case(idir)
+case(0)
+   x = x + ds_l * dx
+   y = y + ds_l * dy
+   z = z + ds_l * dz
+   icross = 0
+   ix_n = ix; iy_n = iy; iz_n = iz
+   ray_indexnext = ray_indexcurr
+   arrived = .true.
+case(1)
+   if(dx.gt.0.d0) then
+      icross = 2
+      x = x2
+      ix_n = ix + 1
+      if(ix_n.gt.nx) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         iy_n = iy; iz_n = iz; ray_indexnext = ray_indexcurr + 1; arrived = .false.
+      endif
+   else
+      icross = 1
+      x = x1
+      ix_n = ix - 1
+      if(ix_n.lt.1) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         iy_n = iy; iz_n = iz; ray_indexnext = ray_indexcurr - 1; arrived = .false.
+      endif
+   endif
+   y = min(y2, max(y1, y + ds_l * dy))
+   z = min(z2, max(z1, z + ds_l * dz))
+case(2)
+   if(dy.gt.0.d0) then
+      icross = 4
+      y = y2
+      iy_n = iy + 1
+      if(iy_n.gt.ny) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         ix_n = ix; iz_n = iz; ray_indexnext = ray_indexcurr + nx; arrived = .false.
+      endif
+   else
+      icross = 3
+      y = y1
+      iy_n = iy - 1
+      if(iy_n.lt.1) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         ix_n = ix; iz_n = iz; ray_indexnext = ray_indexcurr - nx; arrived = .false.
+      endif
+   endif
+   x = min(x2, max(x1, x + ds_l * dx))
+   z = min(z2, max(z1, z + ds_l * dz))
+case(3)
+   if(dz.gt.0.d0) then
+      icross = 6
+      z = z2
+      iz_n = iz + 1
+      if(iz_n.gt.amr_grid_nz) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         ix_n = ix; iy_n = iy; ray_indexnext = ray_indexcurr + nx*ny; arrived = .false.
+      endif
+   else
+      icross = 5
+      z = z1
+      iz_n = iz - 1
+      if(iz_n.lt.1) then
+         ix_n = -1; iy_n = -1; iz_n = -1; ray_indexnext = 0; arrived = .true.
+      else
+         ix_n = ix; iy_n = iy; ray_indexnext = ray_indexcurr - nx*ny; arrived = .false.
+      endif
+   endif
+   x = min(x2, max(x1, x + ds_l * dx))
+   y = min(y2, max(y1, y + ds_l * dy))
+end select
+!
+amrray_icross  = icross
+amrray_ix_next = ix_n
+amrray_iy_next = iy_n
+amrray_iz_next = iz_n
+ray_cart_x     = x
+ray_cart_y     = y
+ray_cart_z     = z
+end subroutine amrray_step_cart_reg
+
+
+!--------------------------------------------------------------------------
+!   SPECIALIZED FAST STEPPER: 3D CARTESIAN AMR (FLAT TABLE + BOUNDS)
+!   Reads contiguous 6-double amrray_leaf_bounds(1:6, icell) directly.
+!--------------------------------------------------------------------------
+subroutine amrray_step_cart_amr_flat(ray_dsend,                        &
+                ray_cart_x,ray_cart_y,ray_cart_z,                      &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,             &
+                invdx,invdy,invdz,                                     &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,            &
+                do_skip_ptr,lev_next)
+implicit none
+doubleprecision, intent(in) :: ray_dsend,ray_cart_dirx,ray_cart_diry,ray_cart_dirz
+doubleprecision, intent(in) :: invdx,invdy,invdz
+doubleprecision, intent(inout) :: ray_cart_x,ray_cart_y,ray_cart_z
+integer, intent(in) :: ray_indexcurr
+integer, intent(out) :: ray_indexnext,lev_next
+doubleprecision, intent(out) :: ray_ds
+logical, intent(out) :: arrived
+logical, intent(in) :: do_skip_ptr
+!
+doubleprecision :: x,y,z,dx,dy,dz,x1,x2,y1,y2,z1,z2
+doubleprecision :: dsx,dsy,dsz,ds_l,xyzdum,xc_n,yc_n,zc_n
+integer :: idir,ilr,il_exit,icross,nxt,inod,ix_c,iy_c,iz_c
+!
+amrray_ispherehit = 0
+x1 = amrray_leaf_bounds(1,ray_indexcurr)
+x2 = amrray_leaf_bounds(2,ray_indexcurr)
+y1 = amrray_leaf_bounds(3,ray_indexcurr)
+y2 = amrray_leaf_bounds(4,ray_indexcurr)
+z1 = amrray_leaf_bounds(5,ray_indexcurr)
+z2 = amrray_leaf_bounds(6,ray_indexcurr)
+x  = ray_cart_x; y  = ray_cart_y; z  = ray_cart_z
+dx = ray_cart_dirx; dy = ray_cart_diry; dz = ray_cart_dirz
+!
+100 continue
+if(dx.gt.0.d0) then
+   dsx = (x2 - x) * invdx
+elseif(dx.lt.0.d0) then
+   dsx = (x1 - x) * invdx
+else
+   dsx = 1d99
+endif
+if(dy.gt.0.d0) then
+   dsy = (y2 - y) * invdy
+elseif(dy.lt.0.d0) then
+   dsy = (y1 - y) * invdy
+else
+   dsy = 1d99
+endif
+if(dz.gt.0.d0) then
+   dsz = (z2 - z) * invdz
+elseif(dz.lt.0.d0) then
+   dsz = (z1 - z) * invdz
+else
+   dsz = 1d99
+endif
+!
+if((dsx.eq.dsy).or.(dsx.eq.dsz).or.(dsy.eq.dsz)) then
+   if((dsx.eq.dsy).and.(dsx.ne.1d99).and.(dsz.ge.dsx)) then
+      xyzdum = amr_finegrid_xc(amrray_leaf_info(1,ray_indexcurr),1,amrray_leaf_info(4,ray_indexcurr))
+      if(x.lt.xyzdum) then
+         x = x + tiny*(abs(x)+(x2-x1)+2.03105d-95)
+      else
+         x = x - tiny*(abs(x)+(x2-x1)+2.03105d-95)
+      endif
+      goto 100
+   endif
+   if((dsx.eq.dsz).and.(dsx.ne.1d99).and.(dsy.ge.dsz)) then
+      xyzdum = amr_finegrid_xc(amrray_leaf_info(1,ray_indexcurr),1,amrray_leaf_info(4,ray_indexcurr))
+      if(x.lt.xyzdum) then
+         x = x + tiny*(abs(x)+(x2-x1)+2.25671d-95)
+      else
+         x = x - tiny*(abs(x)+(x2-x1)+2.25671d-95)
+      endif
+      goto 100
+   endif
+   if((dsy.eq.dsz).and.(dsy.ne.1d99).and.(dsx.ge.dsy)) then
+      xyzdum = amr_finegrid_xc(amrray_leaf_info(2,ray_indexcurr),2,amrray_leaf_info(4,ray_indexcurr))
+      if(y.lt.xyzdum) then
+         y = y + tiny*(abs(y)+(y2-y1)+2.55931d-95)
+      else
+         y = y - tiny*(abs(y)+(y2-y1)+2.55931d-95)
+      endif
+      goto 100
+   endif
+endif
+!
+if(dsx.lt.dsy) then
+   if(dsx.lt.dsz) then
+      idir = 1; ds_l = dsx
+   else
+      idir = 3; ds_l = dsz
+   endif
+else
+   if(dsy.lt.dsz) then
+      idir = 2; ds_l = dsy
+   else
+      idir = 3; ds_l = dsz
+   endif
+endif
+!
+if(ds_l.gt.ray_dsend) then
+   ds_l = ray_dsend
+   idir = 0
+endif
+ray_ds = ds_l
+!
+select case(idir)
+case(0)
+   ray_cart_x    = x + ds_l * dx
+   ray_cart_y    = y + ds_l * dy
+   ray_cart_z    = z + ds_l * dz
+   amrray_icross = 0
+   ray_indexnext = ray_indexcurr
+   arrived       = .true.
+   lev_next      = amrray_leaf_info(4,ray_indexcurr)
+   if(.not.do_skip_ptr) amrray_nextcell => amr_index_to_leaf(ray_indexcurr)%link
+   return
+case(1)
+   if(dx.gt.0.d0) then
+      ilr = 1; icross = 2; il_exit = 2; x = x2
+   else
+      ilr = 2; icross = 1; il_exit = 1; x = x1
+   endif
+   nxt = amrray_leaf_info(4+il_exit, ray_indexcurr)
+   y   = min(y2, max(y1, y + ds_l * dy))
+   z   = min(z2, max(z1, z + ds_l * dz))
+case(2)
+   if(dy.gt.0.d0) then
+      ilr = 1; icross = 4; il_exit = 2; y = y2
+   else
+      ilr = 2; icross = 3; il_exit = 1; y = y1
+   endif
+   nxt = amrray_leaf_info(6+il_exit, ray_indexcurr)
+   x   = min(x2, max(x1, x + ds_l * dx))
+   z   = min(z2, max(z1, z + ds_l * dz))
+case(3)
+   if(dz.gt.0.d0) then
+      ilr = 1; icross = 6; il_exit = 2; z = z2
+   else
+      ilr = 2; icross = 5; il_exit = 1; z = z1
+   endif
+   nxt = amrray_leaf_info(8+il_exit, ray_indexcurr)
+   x   = min(x2, max(x1, x + ds_l * dx))
+   y   = min(y2, max(y1, y + ds_l * dy))
+end select
+!
+ray_cart_x    = x
+ray_cart_y    = y
+ray_cart_z    = z
+amrray_icross = icross
+if(nxt.gt.0) then
+   ray_indexnext = nxt
+   arrived       = .false.
+   lev_next      = amrray_leaf_info(4,nxt)
+   if(.not.do_skip_ptr) amrray_nextcell => amr_index_to_leaf(nxt)%link
+elseif(nxt.eq.0) then
+   ray_indexnext = 0
+   arrived       = .true.
+   lev_next      = -1
+   if(.not.do_skip_ptr) nullify(amrray_nextcell)
+elseif(amrray_node_nmax.gt.0) then
+   inod = -nxt
+   do while(inod.gt.0)
+      xc_n = amrray_node_xc(1,inod)
+      yc_n = amrray_node_xc(2,inod)
+      zc_n = amrray_node_xc(3,inod)
+      if(idir.eq.1) then
+         ix_c = ilr
+         if(amr_ydim.eq.1) then
+            if(y.lt.yc_n) then
+               iy_c = 1
+            elseif(y.gt.yc_n) then
+               iy_c = 2
+            else
+               y    = y - tiny*(abs(y)+1.59283d-95)
+               iy_c = 1
+            endif
+         else
+            iy_c = 1
+         endif
+         if(amr_zdim.eq.1) then
+            if(z.lt.zc_n) then
+               iz_c = 1
+            elseif(z.gt.zc_n) then
+               iz_c = 2
+            else
+               z    = z - tiny*(abs(z)+1.25781d-95)
+               iz_c = 1
+            endif
+         else
+            iz_c = 1
+         endif
+      elseif(idir.eq.2) then
+         iy_c = ilr
+         if(amr_xdim.eq.1) then
+            if(x.lt.xc_n) then
+               ix_c = 1
+            elseif(x.gt.xc_n) then
+               ix_c = 2
+            else
+               x    = x - tiny*(abs(x)+1.65934d-95)
+               ix_c = 1
+            endif
+         else
+            ix_c = 1
+         endif
+         if(amr_zdim.eq.1) then
+            if(z.lt.zc_n) then
+               iz_c = 1
+            elseif(z.gt.zc_n) then
+               iz_c = 2
+            else
+               z    = z - tiny*(abs(z)+1.27404d-95)
+               iz_c = 1
+            endif
+         else
+            iz_c = 1
+         endif
+      else
+         iz_c = ilr
+         if(amr_xdim.eq.1) then
+            if(x.lt.xc_n) then
+               ix_c = 1
+            elseif(x.gt.xc_n) then
+               ix_c = 2
+            else
+               x    = x - tiny*(abs(x)+1.04713d-95)
+               ix_c = 1
+            endif
+         else
+            ix_c = 1
+         endif
+         if(amr_ydim.eq.1) then
+            if(y.lt.yc_n) then
+               iy_c = 1
+            elseif(y.gt.yc_n) then
+               iy_c = 2
+            else
+               y    = y - tiny*(abs(y)+1.75498d-95)
+               iy_c = 1
+            endif
+         else
+            iy_c = 1
+         endif
+      endif
+      nxt = amrray_node_child(ix_c + 2*(iy_c-1) + 4*(iz_c-1), inod)
+      if(nxt.gt.0) exit
+      inod = -nxt
+   enddo
+   ray_cart_x    = x
+   ray_cart_y    = y
+   ray_cart_z    = z
+   amrray_icross = -(2*(idir-1)+ilr)
+   ray_indexnext = nxt
+   arrived       = .false.
+   lev_next      = amrray_leaf_info(4,nxt)
+   if(.not.do_skip_ptr) amrray_nextcell => amr_index_to_leaf(nxt)%link
+else
+   amrray_nextcell => amr_index_to_leaf(ray_indexcurr)%link%neighbor(il_exit,idir)%link
+   call amrray_find_subcell(amrray_nextcell,idir,ilr,ray_cart_x,ray_cart_y,ray_cart_z)
+   amrray_icross = -(2*(idir-1)+ilr)
+   ray_indexnext = amrray_nextcell%leafindex
+   arrived       = .false.
+   lev_next      = amrray_nextcell%level
+endif
+end subroutine amrray_step_cart_amr_flat
+
+
+!--------------------------------------------------------------------------
+!   THIN DISPATCHER FOR CARTESIAN RAY STEPPING
+!--------------------------------------------------------------------------
 subroutine amrray_find_next_location_cart(ray_dsend,                 &
                 ray_cart_x,ray_cart_y,ray_cart_z,                    &
                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
                 ray_indexcurr,ray_indexnext,ray_ds,arrived,          &
-                distmin,levelnext)
+                distmin,levelnext,skip_ptr)
+implicit none
+doubleprecision :: ray_cart_x,ray_cart_y,ray_cart_z
+doubleprecision :: ray_cart_dirx,ray_cart_diry,ray_cart_dirz
+doubleprecision :: ray_dsend,ray_ds
+doubleprecision, optional :: distmin
+integer :: ray_indexcurr,ray_indexnext
+integer,optional :: levelnext
+logical, optional, intent(in) :: skip_ptr
+logical :: arrived,no_sphere,do_skip
+integer :: lev_n
+!
+if((ray_indexcurr.gt.0).and.(.not.amrray_selfcheck).and.(.not.present(distmin))) then
+   if(allocated(amrray_spheres_sphidx)) then
+      no_sphere = (amrray_spheres_sphidx(ray_indexcurr).eq.0)
+   else
+      no_sphere = .true.
+   endif
+   if(no_sphere) then
+      if((ray_cart_dirx.ne.amrray_last_dirx).or. &
+         (ray_cart_diry.ne.amrray_last_diry).or. &
+         (ray_cart_dirz.ne.amrray_last_dirz)) then
+         amrray_last_dirx = ray_cart_dirx
+         amrray_last_diry = ray_cart_diry
+         amrray_last_dirz = ray_cart_dirz
+         if(ray_cart_dirx.ne.0.d0) then
+            amrray_inv_dirx = 1.d0 / ray_cart_dirx
+         else
+            amrray_inv_dirx = 0.d0
+         endif
+         if(ray_cart_diry.ne.0.d0) then
+            amrray_inv_diry = 1.d0 / ray_cart_diry
+         else
+            amrray_inv_diry = 0.d0
+         endif
+         if(ray_cart_dirz.ne.0.d0) then
+            amrray_inv_dirz = 1.d0 / ray_cart_dirz
+         else
+            amrray_inv_dirz = 0.d0
+         endif
+      endif
+      if(.not.amr_tree_present) then
+         call amrray_step_cart_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+              ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                        &
+              amrray_inv_dirx,amrray_inv_diry,amrray_inv_dirz,                  &
+              ray_indexcurr,ray_indexnext,ray_ds,arrived)
+         if(present(levelnext)) then
+            if(ray_indexnext.gt.0) then
+               levelnext = 0
+            else
+               levelnext = -1
+            endif
+         endif
+         return
+      elseif(amrray_leaf_flat_ready.and.(ray_indexcurr.le.amrray_leaf_nmax)) then
+         if(amrray_leaf_info(4,ray_indexcurr).ge.0) then
+            do_skip = .false.
+            if(present(skip_ptr)) do_skip = skip_ptr
+            call amrray_step_cart_amr_flat(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                             &
+                 amrray_inv_dirx,amrray_inv_diry,amrray_inv_dirz,                       &
+                 ray_indexcurr,ray_indexnext,ray_ds,arrived,do_skip,lev_n)
+            if(present(levelnext)) levelnext = lev_n
+            return
+         endif
+      endif
+   endif
+endif
+!
+call amrray_find_next_location_cart_general(ray_dsend,                &
+                ray_cart_x,ray_cart_y,ray_cart_z,                     &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,            &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,           &
+                distmin,levelnext,skip_ptr)
+end subroutine amrray_find_next_location_cart
+
+
+!--------------------------------------------------------------------------
+subroutine amrray_find_next_location_cart_general(ray_dsend,          &
+                ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,          &
+                distmin,levelnext,skip_ptr)
 implicit none
 doubleprecision :: ray_cart_x,ray_cart_y,ray_cart_z
 doubleprecision :: ray_cart_dirx,ray_cart_diry,ray_cart_dirz
@@ -1256,16 +1998,21 @@ doubleprecision :: ray_dsend,ray_ds,dsa,dsb
 doubleprecision, optional :: distmin
 integer :: ray_indexcurr,ray_indexnext
 integer,optional :: levelnext
+logical, optional, intent(in) :: skip_ptr
 
 doubleprecision :: fact,xt,yt,zt,dummy,dsx,dsy,dsz,rr,ds_sphere,ds_sphere0
 integer :: idx,idy,idz,ix,iy,iz,idir,ilr,isph,iddr
-logical :: arrived
+integer :: ix_c,iy_c,iz_c,lev_c,nxt,il_exit
+logical :: arrived,do_skip_ptr,use_flat
 integer :: ihit
 doubleprecision :: axi(1:2,1:3)
 doubleprecision :: xyzdum
 !
 ! Default
 !
+do_skip_ptr = .false.
+if(present(skip_ptr)) do_skip_ptr = skip_ptr
+use_flat = .false.
 if(present(distmin)) distmin = 0.d0    ! Means: default = no fast subcell motion 
 amrray_ispherehit = 0
 ds_sphere0 = 1d99
@@ -1278,26 +2025,42 @@ if(ray_indexcurr.gt.0) then
    ! We are in a cell
    !
    if(amr_tree_present) then
-      !
-      ! If the AMR tree is present, then link the amrray_cell
-      !
-      amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
-      if(.not.associated(amrray_cell)) then
-         write(stdo,*) 'ERROR in amrray module: Cell ',ray_indexcurr,   &
-              ' is not assigned. It does not exist.'
-         stop 6023
+      if(amrray_leaf_flat_ready.and.(ray_indexcurr.le.amrray_leaf_nmax)) then
+         use_flat = .true.
+         if(amrray_leaf_info(4,ray_indexcurr).lt.0) then
+            write(stdo,*) 'ERROR in amrray module: Cell ',ray_indexcurr,   &
+                 ' is not assigned. It does not exist.'
+            stop 6023
+         endif
+      else
+         !
+         ! If the AMR tree is present, reuse amrray_cell if it already points to ray_indexcurr
+         !
+         if(.not.associated(amrray_cell)) then
+            amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
+         elseif(amrray_cell%leafindex.ne.ray_indexcurr) then
+            amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
+         endif
+         if(.not.associated(amrray_cell)) then
+            write(stdo,*) 'ERROR in amrray module: Cell ',ray_indexcurr,   &
+                 ' is not assigned. It does not exist.'
+            stop 6023
+         endif
       endif
    else
       !
-      ! If we have a regular grid, then find the amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
+      ! If we have a regular grid, reuse amrray_ix/iy/iz_curr if already consistent
       !
-      call amr_regular_get_ixyz(ray_indexcurr,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+      if((amrray_ix_curr.lt.1).or.(amrray_iy_curr.lt.1).or.(amrray_iz_curr.lt.1).or. &
+           (amrray_ix_curr+((amrray_iy_curr-1)+(amrray_iz_curr-1)*amr_grid_ny)*amr_grid_nx.ne.ray_indexcurr)) then
+         call amr_regular_get_ixyz(ray_indexcurr,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+      endif
    endif
 elseif(ray_indexcurr.eq.0) then
    !
    ! We are outside of a cell
    !
-   nullify(amrray_cell)
+   if(.not.do_skip_ptr) nullify(amrray_cell)
    amrray_ix_curr = -1
    amrray_iy_curr = -1
    amrray_iz_curr = -1
@@ -1312,6 +2075,7 @@ else
       call amr_findcell(ray_cart_x,ray_cart_y,ray_cart_z,amrray_cell)
       if(associated(amrray_cell)) then
          ray_indexcurr = amrray_cell%leafindex
+         if(amrray_leaf_flat_ready.and.(ray_indexcurr.le.amrray_leaf_nmax)) use_flat = .true.
       else
          ray_indexcurr = 0
       endif
@@ -1408,6 +2172,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1422,6 +2187,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -1494,6 +2260,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -1
@@ -1521,6 +2288,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1535,6 +2303,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -1607,6 +2376,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -2
@@ -1634,6 +2404,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1648,6 +2419,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -1720,6 +2492,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -3
@@ -1747,6 +2520,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1761,6 +2535,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -1833,6 +2608,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -4
@@ -1860,6 +2636,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1874,6 +2651,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -1946,6 +2724,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -5
@@ -1973,6 +2752,7 @@ if(ray_indexcurr.le.0) then
                   ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
                   ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
                   ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
+                  ray_ds = ds_sphere0
                   nullify(amrray_nextcell)
                   ray_indexnext = 0
                   if(present(levelnext)) levelnext = -1
@@ -1987,6 +2767,7 @@ if(ray_indexcurr.le.0) then
             ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
             ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
             ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
+            ray_ds = ray_dsend
             nullify(amrray_nextcell)
             ray_indexnext = 0
             arrived = .true.
@@ -2059,6 +2840,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Finally, some flags
          !
+         ray_ds = fact
          arrived = .false.
          amrray_ispherehit = 0
          amrray_icross = -6
@@ -2071,6 +2853,7 @@ if(ray_indexcurr.le.0) then
    ! but may have hit a sphere, so that is why we keep amrray_ispherehit 
    ! to the value it had.
    !
+   ray_ds = 0.d0
    nullify(amrray_nextcell)
    ray_indexnext = 0
    amrray_ix_next = -1
@@ -2090,7 +2873,18 @@ endif
 !
 ! Get the cell walls
 !
-if(amr_tree_present) then
+if(use_flat) then
+   ix_c  = amrray_leaf_info(1,ray_indexcurr)
+   iy_c  = amrray_leaf_info(2,ray_indexcurr)
+   iz_c  = amrray_leaf_info(3,ray_indexcurr)
+   lev_c = amrray_leaf_info(4,ray_indexcurr)
+   axi(1,1) = amr_finegrid_xi(ix_c,  1,lev_c)
+   axi(2,1) = amr_finegrid_xi(ix_c+1,1,lev_c)
+   axi(1,2) = amr_finegrid_xi(iy_c,  2,lev_c)
+   axi(2,2) = amr_finegrid_xi(iy_c+1,2,lev_c)
+   axi(1,3) = amr_finegrid_xi(iz_c,  3,lev_c)
+   axi(2,3) = amr_finegrid_xi(iz_c+1,3,lev_c)
+elseif(amr_tree_present) then
    !
    ! If the AMR tree is present, then use that
    !
@@ -2119,9 +2913,41 @@ if(amrray_selfcheck) then
       (ray_cart_z>axi(2,3)).or.(ray_cart_z<axi(1,3))) then
       write(stdo,*) 'ERROR: Photon outside of cell'
       write(stdo,*) ray_cart_x,ray_cart_y,ray_cart_z
-      if(amr_tree_present) write(stdo,*) associated(amrray_cell),amrray_cell%id
+      if(amr_tree_present) then
+         if(associated(amrray_cell)) then
+            write(stdo,*) .true.,amrray_cell%id
+         else
+            write(stdo,*) .false.,ray_indexcurr
+         endif
+      endif
       write(stdo,*) axi
       stop 1031
+   endif
+endif
+!
+!
+! Cache inverse direction vector for Cartesian steps (constant along a ray/segment)
+!
+if((ray_cart_dirx.ne.amrray_last_dirx).or. &
+   (ray_cart_diry.ne.amrray_last_diry).or. &
+   (ray_cart_dirz.ne.amrray_last_dirz)) then
+   amrray_last_dirx = ray_cart_dirx
+   amrray_last_diry = ray_cart_diry
+   amrray_last_dirz = ray_cart_dirz
+   if(ray_cart_dirx.ne.0.d0) then
+      amrray_inv_dirx = 1.d0 / ray_cart_dirx
+   else
+      amrray_inv_dirx = 0.d0
+   endif
+   if(ray_cart_diry.ne.0.d0) then
+      amrray_inv_diry = 1.d0 / ray_cart_diry
+   else
+      amrray_inv_diry = 0.d0
+   endif
+   if(ray_cart_dirz.ne.0.d0) then
+      amrray_inv_dirz = 1.d0 / ray_cart_dirz
+   else
+      amrray_inv_dirz = 0.d0
    endif
 endif
 !
@@ -2133,10 +2959,10 @@ if(present(distmin)) then
    dsb = ray_cart_x-axi(1,1)
    distmin = min(distmin,dsa,dsb)
    if(ray_cart_dirx.gt.0.d0) then
-      dsx = dsa/ray_cart_dirx
+      dsx = dsa*amrray_inv_dirx
       idx = 2
    elseif(ray_cart_dirx.lt.0.d0) then
-      dsx = -dsb/ray_cart_dirx
+      dsx = -dsb*amrray_inv_dirx
       idx = 1
    else
       dsx = 1d99
@@ -2146,10 +2972,10 @@ if(present(distmin)) then
    dsb = ray_cart_y-axi(1,2)
    distmin = min(distmin,dsa,dsb)
    if(ray_cart_diry.gt.0.d0) then
-      dsy = dsa/ray_cart_diry
+      dsy = dsa*amrray_inv_diry
       idy = 2
    elseif(ray_cart_diry.lt.0.d0) then
-      dsy = -dsb/ray_cart_diry
+      dsy = -dsb*amrray_inv_diry
       idy = 1
    else
       dsy = 1d99
@@ -2159,10 +2985,10 @@ if(present(distmin)) then
    dsb = ray_cart_z-axi(1,3)
    distmin = min(distmin,dsa,dsb)
    if(ray_cart_dirz.gt.0.d0) then
-      dsz = dsa/ray_cart_dirz
+      dsz = dsa*amrray_inv_dirz
       idz = 2
    elseif(ray_cart_dirz.lt.0.d0) then
-      dsz = -dsb/ray_cart_dirz
+      dsz = -dsb*amrray_inv_dirz
       idz = 1
    else
       dsz = 1d99
@@ -2174,30 +3000,30 @@ else
    ! quicker
    !
    if(ray_cart_dirx.gt.0.d0) then
-      dsx = (axi(2,1)-ray_cart_x)/ray_cart_dirx
+      dsx = (axi(2,1)-ray_cart_x)*amrray_inv_dirx
       idx = 2
    elseif(ray_cart_dirx.lt.0.d0) then
-      dsx = (axi(1,1)-ray_cart_x)/ray_cart_dirx
+      dsx = (axi(1,1)-ray_cart_x)*amrray_inv_dirx
       idx = 1
    else
       dsx = 1d99
       idx = 1
    endif
    if(ray_cart_diry.gt.0.d0) then
-      dsy = (axi(2,2)-ray_cart_y)/ray_cart_diry
+      dsy = (axi(2,2)-ray_cart_y)*amrray_inv_diry
       idy = 2
    elseif(ray_cart_diry.lt.0.d0) then
-      dsy = (axi(1,2)-ray_cart_y)/ray_cart_diry
+      dsy = (axi(1,2)-ray_cart_y)*amrray_inv_diry
       idy = 1
    else
       dsy = 1d99
       idy = 1
    endif
    if(ray_cart_dirz.gt.0.d0) then
-      dsz = (axi(2,3)-ray_cart_z)/ray_cart_dirz
+      dsz = (axi(2,3)-ray_cart_z)*amrray_inv_dirz
       idz = 2
    elseif(ray_cart_dirz.lt.0.d0) then
-      dsz = (axi(1,3)-ray_cart_z)/ray_cart_dirz
+      dsz = (axi(1,3)-ray_cart_z)*amrray_inv_dirz
       idz = 1
    else
       dsz = 1d99
@@ -2220,15 +3046,17 @@ if(dsx.eq.dsy) then
    if((dsx.ne.1d99).and.(dsy.ne.1d99).and.(dsz.ge.dsx)) then
       ! Bizarre incident: photon EXACTLY in cell corner
       ! Have to shift the current point a tiny bit, and redo things
-      if(amr_tree_present) then
+      if(use_flat) then
+         xyzdum = amr_finegrid_xc(ix_c,1,lev_c)
+      elseif(amr_tree_present) then
          xyzdum = amr_finegrid_xc(amrray_cell%ixyzf(1),1,amrray_cell%level)
       else
          xyzdum = amr_finegrid_xc(amrray_ix_curr,1,0)
       endif
       if(ray_cart_x.lt.xyzdum) then
-         ray_cart_x = ray_cart_x + tiny*(abs(ray_cart_x)+2.03105d-95)
+         ray_cart_x = ray_cart_x + tiny*(abs(ray_cart_x)+(axi(2,1)-axi(1,1))+2.03105d-95)
       else
-         ray_cart_x = ray_cart_x - tiny*(abs(ray_cart_x)+2.03105d-95)
+         ray_cart_x = ray_cart_x - tiny*(abs(ray_cart_x)+(axi(2,1)-axi(1,1))+2.03105d-95)
       endif
       goto 100
    endif
@@ -2237,15 +3065,17 @@ if(dsx.eq.dsz) then
    if((dsx.ne.1d99).and.(dsz.ne.1d99).and.(dsy.ge.dsz)) then
       ! Bizarre incident: photon EXACTLY in cell corner
       ! Have to shift the current point a tiny bit, and redo things
-      if(amr_tree_present) then
+      if(use_flat) then
+         xyzdum = amr_finegrid_xc(ix_c,1,lev_c)
+      elseif(amr_tree_present) then
          xyzdum = amr_finegrid_xc(amrray_cell%ixyzf(1),1,amrray_cell%level)
       else
          xyzdum = amr_finegrid_xc(amrray_ix_curr,1,0)
       endif
       if(ray_cart_x.lt.xyzdum) then
-         ray_cart_x = ray_cart_x + tiny*(abs(ray_cart_x)+2.25671d-95)
+         ray_cart_x = ray_cart_x + tiny*(abs(ray_cart_x)+(axi(2,1)-axi(1,1))+2.25671d-95)
       else
-         ray_cart_x = ray_cart_x - tiny*(abs(ray_cart_x)+2.25671d-95)
+         ray_cart_x = ray_cart_x - tiny*(abs(ray_cart_x)+(axi(2,1)-axi(1,1))+2.25671d-95)
       endif
       goto 100
    endif
@@ -2254,15 +3084,17 @@ if(dsy.eq.dsz) then
    if((dsy.ne.1d99).and.(dsz.ne.1d99).and.(dsx.ge.dsy)) then
       ! Bizarre incident: photon EXACTLY in cell corner
       ! Have to shift the current point a tiny bit, and redo things
-      if(amr_tree_present) then
+      if(use_flat) then
+         xyzdum = amr_finegrid_xc(iy_c,2,lev_c)
+      elseif(amr_tree_present) then
          xyzdum = amr_finegrid_xc(amrray_cell%ixyzf(2),2,amrray_cell%level)
       else
          xyzdum = amr_finegrid_xc(amrray_iy_curr,2,0)
       endif
       if(ray_cart_y.lt.xyzdum) then
-         ray_cart_y = ray_cart_y + tiny*(abs(ray_cart_y)+2.55931d-95)
+         ray_cart_y = ray_cart_y + tiny*(abs(ray_cart_y)+(axi(2,2)-axi(1,2))+2.55931d-95)
       else
-         ray_cart_y = ray_cart_y - tiny*(abs(ray_cart_y)+2.55931d-95)
+         ray_cart_y = ray_cart_y - tiny*(abs(ray_cart_y)+(axi(2,2)-axi(1,2))+2.55931d-95)
       endif
       goto 100
    endif
@@ -2363,6 +3195,81 @@ endif
 !
 ! Update position, either in middle of cell (idir=0) or on cell wall
 !
+if(use_flat) then
+   select case(idir)
+      case(0)
+         ray_cart_x = ray_cart_x + ray_ds*ray_cart_dirx
+         ray_cart_y = ray_cart_y + ray_ds*ray_cart_diry
+         ray_cart_z = ray_cart_z + ray_ds*ray_cart_dirz
+         ilr = 0
+         amrray_icross = 0
+         ray_indexnext = ray_indexcurr
+         arrived = .true.
+         if(present(levelnext)) levelnext = lev_c
+         if(.not.do_skip_ptr) amrray_nextcell => amr_index_to_leaf(ray_indexcurr)%link
+         return
+      case(1)
+         if(ray_cart_dirx.gt.0.d0) then
+            ilr = 1
+            amrray_icross = 2
+         else
+            ilr = 2
+            amrray_icross = 1
+         endif
+         il_exit = idx
+         nxt = amrray_leaf_info(4+idx, ray_indexcurr)
+         ray_cart_x = axi(idx,1)
+         ray_cart_y = min(axi(2,2), max(axi(1,2), ray_cart_y + ray_ds*ray_cart_diry))
+         ray_cart_z = min(axi(2,3), max(axi(1,3), ray_cart_z + ray_ds*ray_cart_dirz))
+      case(2)
+         if(ray_cart_diry.gt.0.d0) then
+            ilr = 1
+            amrray_icross = 4
+         else
+            ilr = 2
+            amrray_icross = 3
+         endif
+         il_exit = idy
+         nxt = amrray_leaf_info(6+idy, ray_indexcurr)
+         ray_cart_x = min(axi(2,1), max(axi(1,1), ray_cart_x + ray_ds*ray_cart_dirx))
+         ray_cart_y = axi(idy,2)
+         ray_cart_z = min(axi(2,3), max(axi(1,3), ray_cart_z + ray_ds*ray_cart_dirz))
+      case(3)
+         if(ray_cart_dirz.gt.0.d0) then
+            ilr = 1
+            amrray_icross = 6
+         else
+            ilr = 2
+            amrray_icross = 5
+         endif
+         il_exit = idz
+         nxt = amrray_leaf_info(8+idz, ray_indexcurr)
+         ray_cart_x = min(axi(2,1), max(axi(1,1), ray_cart_x + ray_ds*ray_cart_dirx))
+         ray_cart_y = min(axi(2,2), max(axi(1,2), ray_cart_y + ray_ds*ray_cart_diry))
+         ray_cart_z = axi(idz,3)
+   end select
+   if(nxt.gt.0) then
+      ray_indexnext = nxt
+      arrived = .false.
+      if(present(levelnext)) levelnext = amrray_leaf_info(4,nxt)
+      if(.not.do_skip_ptr) amrray_nextcell => amr_index_to_leaf(nxt)%link
+   elseif(nxt.eq.0) then
+      ray_indexnext = 0
+      arrived = .true.
+      if(present(levelnext)) levelnext = -1
+      if(.not.do_skip_ptr) nullify(amrray_nextcell)
+   else
+      amrray_nextcell => amr_index_to_leaf(ray_indexcurr)%link%neighbor(il_exit,idir)%link
+      call amrray_find_subcell(amrray_nextcell,idir,ilr,&
+              ray_cart_x,ray_cart_y,ray_cart_z)
+      amrray_icross = -(2*(idir-1)+ilr)
+      ray_indexnext = amrray_nextcell%leafindex
+      arrived = .false.
+      if(present(levelnext)) levelnext = amrray_nextcell%level
+   endif
+   return
+endif
+!
 select case(idir) 
    case(0)
       if(amr_tree_present) then
@@ -2379,6 +3286,7 @@ select case(idir)
          amrray_ix_next = amrray_ix_curr
          amrray_iy_next = amrray_iy_curr
          amrray_iz_next = amrray_iz_curr
+         ray_indexnext  = ray_indexcurr
       endif
       !
       ! Update position and set flags
@@ -2434,6 +3342,9 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr + 1
             endif
          else
             !
@@ -2454,15 +3365,18 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr - 1
             endif
          endif
       endif
       !
-      ! Update position 
+      ! Update position (clamp transverse coordinates to avoid 1-ULP overshoot)
       !
       ray_cart_x = axi(idx,1)
-      ray_cart_y = ray_cart_y + ray_ds*ray_cart_diry
-      ray_cart_z = ray_cart_z + ray_ds*ray_cart_dirz
+      ray_cart_y = min(axi(2,2), max(axi(1,2), ray_cart_y + ray_ds*ray_cart_diry))
+      ray_cart_z = min(axi(2,3), max(axi(1,3), ray_cart_z + ray_ds*ray_cart_dirz))
    case(2)
       !
       ! Y-direction
@@ -2509,6 +3423,9 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr + amr_grid_nx
             endif
          else
             !
@@ -2529,15 +3446,18 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr - amr_grid_nx
             endif
          endif
       endif
       !
-      ! Update position 
+      ! Update position (clamp transverse coordinates to avoid 1-ULP overshoot)
       !
-      ray_cart_x = ray_cart_x + ray_ds*ray_cart_dirx
+      ray_cart_x = min(axi(2,1), max(axi(1,1), ray_cart_x + ray_ds*ray_cart_dirx))
       ray_cart_y = axi(idy,2)
-      ray_cart_z = ray_cart_z + ray_ds*ray_cart_dirz
+      ray_cart_z = min(axi(2,3), max(axi(1,3), ray_cart_z + ray_ds*ray_cart_dirz))
    case(3)
       !
       ! Z-direction
@@ -2584,6 +3504,9 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr + amr_grid_nx*amr_grid_ny
             endif
          else
             !
@@ -2604,14 +3527,17 @@ select case(idir)
                amrray_ix_next = -1
                amrray_iy_next = -1
                amrray_iz_next = -1
+               ray_indexnext  = 0
+            else
+               ray_indexnext  = ray_indexcurr - amr_grid_nx*amr_grid_ny
             endif
          endif
       endif
       !
-      ! Update position 
+      ! Update position (clamp transverse coordinates to avoid 1-ULP overshoot)
       !
-      ray_cart_x = ray_cart_x + ray_ds*ray_cart_dirx
-      ray_cart_y = ray_cart_y + ray_ds*ray_cart_diry
+      ray_cart_x = min(axi(2,1), max(axi(1,1), ray_cart_x + ray_ds*ray_cart_dirx))
+      ray_cart_y = min(axi(2,2), max(axi(1,2), ray_cart_y + ray_ds*ray_cart_diry))
       ray_cart_z = axi(idz,3)
 end select
 !
@@ -2659,17 +3585,7 @@ if(amr_tree_present) then
    endif
 else
    !
-   ! Regular grid, no AMR tree...
-   !
-   ! Find index to next cell
-   !
-   if(amrray_ix_next.gt.0) then
-      ray_indexnext = amrray_ix_next+(amrray_iy_next-1)*amr_grid_nx+(amrray_iz_next-1)*amr_grid_nx*amr_grid_ny
-   else
-      ray_indexnext = 0
-   endif
-   !
-   ! Now return the arrived argument and possibly the level of the next cell
+   ! Regular grid, no AMR tree... ray_indexnext was updated incrementally above
    !
    if(ray_indexnext.gt.0) then
       arrived = .false.
@@ -2684,7 +3600,7 @@ endif
 !
 return
 !
-end subroutine amrray_find_next_location_cart
+end subroutine amrray_find_next_location_cart_general
 
 
 !--------------------------------------------------------------------------
@@ -2736,7 +3652,925 @@ end subroutine amrray_find_next_location_cart
 !   distmin (optional) The minimum distance to a cell wall 
 !
 !--------------------------------------------------------------------------
+!--------------------------------------------------------------------------
+!         COLD ERROR HELPER FOR SPECIALIZED SPHERICAL STEPPERS
+!--------------------------------------------------------------------------
+subroutine amrray_err_spher_z(x,y,z,iy_loc)
+implicit none
+doubleprecision, intent(in) :: x,y,z
+integer, intent(in) :: iy_loc
+write(stdo,*) 'ERROR in spherical coordinates'
+write(stdo,*) x,y,z,amr_finegrid_xi(iy_loc,2,0)
+stop 3332
+end subroutine amrray_err_spher_z
+
+
+!--------------------------------------------------------------------------
+!   SPECIALIZED FAST STEPPER: REGULAR 2D AXISYMMETRIC SPHERICAL GRID
+!   Inside-cell step without AMR, phi walls, spheres, or selfcheck bloat.
+!   Produces bit-identical wall intersections to the general stepper.
+!--------------------------------------------------------------------------
+subroutine amrray_step_spher_2d_reg(ray_dsend,                        &
+                ray_cart_x,ray_cart_y,ray_cart_z,                     &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,            &
+                dxy2_in,dz2_in,                                       &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,           &
+                has_maxda,maxda_val)
+implicit none
+doubleprecision, intent(in) :: ray_dsend,maxda_val,dxy2_in,dz2_in
+doubleprecision, intent(inout) :: ray_cart_x,ray_cart_y,ray_cart_z
+doubleprecision, intent(in) :: ray_cart_dirx,ray_cart_diry
+doubleprecision, intent(inout) :: ray_cart_dirz
+integer, intent(in) :: ray_indexcurr
+integer, intent(out) :: ray_indexnext
+doubleprecision, intent(out) :: ray_ds
+logical, intent(out) :: arrived
+logical, intent(in) :: has_maxda
+!
+doubleprecision, parameter :: margin = 5.d0
+doubleprecision :: x,y,z,dx,dy,dz
+doubleprecision :: xy2,z2,r02,xydotdxy,zdz,x0dotdir,dxy2,dz2
+doubleprecision :: base_det,det,cross_ds,ds_try,d_rem
+doubleprecision :: st2,ct2,ct2_2,pa,hb,pc,det_h,lhs_c,rhs_c
+doubleprecision :: cross2,maxds_r02,r0,rhs_r0,dummy,rcylnew
+integer :: ix_loc,iy_loc,iz_tmp,nx,icross,ix_n,iy_n,iz_n
+logical :: hit_inner,topquadrant,crossequator,hitmaxphi
+!
+arrived           = .false.
+crossequator      = .false.
+amrray_ispherehit = 0
+hitmaxphi         = .false.
+!
+x  = ray_cart_x
+y  = ray_cart_y
+z  = ray_cart_z
+dx = ray_cart_dirx
+dy = ray_cart_diry
+dz = ray_cart_dirz
+!
+if(amrray_mirror_equator) then
+   if(z.le.0.d0) then
+      if(z.lt.0.d0) then
+         stop 2065
+      elseif(dz.lt.0.d0) then
+         stop 2066
+      endif
+   endif
+endif
+!
+nx     = amr_grid_nx
+ix_loc = amrray_ix_curr
+iy_loc = amrray_iy_curr
+if((ix_loc.lt.1).or.(iy_loc.lt.1).or.(ix_loc + (iy_loc - 1)*nx .ne. ray_indexcurr)) then
+   call amr_regular_get_ixyz(ray_indexcurr,ix_loc,iy_loc,iz_tmp)
+   amrray_ix_curr = ix_loc
+   amrray_iy_curr = iy_loc
+   amrray_iz_curr = 1
+endif
+!
+xy2      = x*x + y*y
+z2       = z*z
+r02      = xy2 + z2
+xydotdxy = x*dx + y*dy
+zdz      = z*dz
+x0dotdir = xydotdxy + zdz
+!
+icross   = 0
+cross_ds = ray_dsend
+!
+! Inner & outer radial spheres (regular grid: lev = 0)
+!
+base_det  = x0dotdir*x0dotdir - r02
+hit_inner = .false.
+if(x0dotdir.lt.0.d0) then
+   det = base_det + amrray_finegrid_rsq(ix_loc,0)
+   if(det.gt.0.d0) then
+      hit_inner = .true.
+      if(cross_ds.ge.1d50) then
+         ds_try = -x0dotdir - sqrt(det)
+         if(ds_try.lt.0.d0) ds_try = 0.d0
+         if(ds_try.lt.cross_ds) then
+            icross   = 1
+            cross_ds = ds_try
+         endif
+      else
+         d_rem = -x0dotdir - cross_ds
+         if((d_rem.le.0.d0).or.(d_rem*d_rem.lt.det)) then
+            ds_try = -x0dotdir - sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               icross   = 1
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+if(.not.hit_inner) then
+   det = base_det + amrray_finegrid_rsq(ix_loc+1,0)
+   if(det.gt.0.d0) then
+      if(cross_ds.ge.1d50) then
+         ds_try = -x0dotdir + sqrt(det)
+         if(ds_try.lt.0.d0) ds_try = 0.d0
+         if(ds_try.lt.cross_ds) then
+            icross   = 2
+            cross_ds = ds_try
+         endif
+      else
+         d_rem = cross_ds + x0dotdir
+         if((d_rem.gt.0.d0).and.(d_rem*d_rem.gt.det)) then
+            ds_try = -x0dotdir + sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               icross   = 2
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   else
+      ds_try = -x0dotdir
+      if(ds_try.lt.0.d0) ds_try = 0.d0
+      if(ds_try.lt.cross_ds) then
+         icross   = 2
+         cross_ds = ds_try
+      endif
+   endif
+endif
+!
+! Theta cones (regular 2D grid: lev = 0)
+!
+topquadrant = amrray_finegrid_topquad(iy_loc,0)
+if(topquadrant) then
+   if(z.lt.0.d0) stop 3331
+else
+   if(z.gt.0.d0) call amrray_err_spher_z(x,y,z,iy_loc)
+endif
+!
+st2   = amrray_finegrid_th(1,iy_loc,0)
+ct2_2 = amrray_finegrid_th(4,iy_loc,0)
+if(ct2_2.eq.0.d0) then
+   if(dz.ne.0.d0) then
+      ds_try = -z / dz
+      if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
+         if(z.lt.0.d0) then
+            icross = 3
+         else
+            icross = 4
+         endif
+         cross_ds     = ds_try
+         crossequator = .true.
+      endif
+   endif
+endif
+!
+dxy2 = dxy2_in
+dz2  = dz2_in
+!
+if(st2.gt.0.d0) then
+   ct2   = amrray_finegrid_th(2,iy_loc,0)
+   pa    = ct2*dxy2 - st2*dz2
+   hb    = ct2*xydotdxy - st2*zdz
+   pc    = ct2*xy2 - st2*z2
+   det_h = hb*hb - pa*pc
+   if(det_h.gt.0.d0) then
+      if(hb.lt.0.d0) then
+         if(pc.gt.0.d0) then
+            lhs_c = pc + cross_ds*hb
+            if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds + lhs_c.le.0.d0)) then
+               ds_try = pc / (-hb + sqrt(det_h))
+               if(ds_try.lt.cross_ds) then
+                  if(topquadrant) then
+                     icross = 3
+                  else
+                     icross = 4
+                  endif
+                  cross_ds = ds_try
+               endif
+            endif
+         endif
+      elseif(pa.lt.0.d0) then
+         rhs_c = -pa*cross_ds - hb
+         if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.le.0.d0))) then
+            ds_try = -(hb + sqrt(det_h)) / pa
+            if(ds_try.lt.cross_ds) then
+               if(topquadrant) then
+                  icross = 3
+               else
+                  icross = 4
+               endif
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+if(ct2_2.ne.0.d0) then
+   st2   = amrray_finegrid_th(3,iy_loc,0)
+   ct2   = ct2_2
+   pa    = ct2*dxy2 - st2*dz2
+   hb    = ct2*xydotdxy - st2*zdz
+   pc    = ct2*xy2 - st2*z2
+   det_h = hb*hb - pa*pc
+   if(det_h.gt.0.d0) then
+      if(hb.gt.0.d0) then
+         if(pc.lt.0.d0) then
+            lhs_c = -pc - cross_ds*hb
+            if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds - lhs_c.ge.0.d0)) then
+               ds_try = -pc / (hb + sqrt(det_h))
+               if(ds_try.lt.cross_ds) then
+                  if(topquadrant) then
+                     icross = 4
+                  else
+                     icross = 3
+                  endif
+                  cross_ds = ds_try
+               endif
+            endif
+         endif
+      elseif(pa.gt.0.d0) then
+         rhs_c = pa*cross_ds + hb
+         if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.ge.0.d0))) then
+            ds_try = (-hb + sqrt(det_h)) / pa
+            if(ds_try.lt.cross_ds) then
+               if(topquadrant) then
+                  icross = 4
+               else
+                  icross = 3
+               endif
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+if(has_maxda) then
+   cross2    = max(0.d0, r02 - x0dotdir*x0dotdir)
+   maxds_r02 = maxda_val * r02
+   if(cross2 * cross_ds * cross_ds .gt. maxds_r02 * maxds_r02) then
+      r0     = sqrt(r02)
+      rhs_r0 = maxda_val * r0 * (r0 + cross_ds)
+      if(cross2 * cross_ds * cross_ds .gt. rhs_r0 * rhs_r0) then
+         cross_ds  = rhs_r0 / sqrt(cross2)
+         icross    = 0
+         hitmaxphi = .true.
+      endif
+   endif
+endif
+!
+! Advance ray position & handle equator
+!
+ray_ds = cross_ds
+x      = x + cross_ds * dx
+y      = y + cross_ds * dy
+z      = z + cross_ds * dz
+!
+if(topquadrant) then
+   if(z.lt.0.d0) z = 0.d0
+else
+   if(z.gt.0.d0) z = 0.d0
+endif
+if(crossequator) then
+   if(topquadrant) then
+      if(icross.ne.4) crossequator = .false.
+   else
+      if(icross.ne.3) crossequator = .false.
+   endif
+   if(crossequator) then
+      z = 0.d0
+      if(amrray_mirror_equator) ray_cart_dirz = abs(dz)
+   endif
+endif
+!
+amrray_icross = icross
+!
+! Update next cell index and apply vacuum nudge on domain exit
+!
+select case(icross)
+case(0)
+   amrray_ix_next = ix_loc
+   amrray_iy_next = iy_loc
+   amrray_iz_next = 1
+   ray_indexnext  = ray_indexcurr
+   arrived        = (.not.hitmaxphi)
+   ray_cart_x     = x
+   ray_cart_y     = y
+   ray_cart_z     = z
+   return
+case(1)
+   ix_n = ix_loc - 1
+   if(ix_n.ge.1) then
+      iy_n          = iy_loc
+      iz_n          = 1
+      ray_indexnext = ray_indexcurr - 1
+   else
+      dummy         = 1.d0 - margin*small
+      x             = x * dummy
+      y             = y * dummy
+      z             = z * dummy
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(2)
+   ix_n = ix_loc + 1
+   if(ix_n.le.nx) then
+      iy_n          = iy_loc
+      iz_n          = 1
+      ray_indexnext = ray_indexcurr + 1
+   else
+      dummy         = 1.d0 + margin*small
+      x             = x * dummy
+      y             = y * dummy
+      z             = z * dummy
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(3)
+   iy_n = iy_loc - 1
+   if(iy_n.ge.1) then
+      ix_n          = ix_loc
+      iz_n          = 1
+      ray_indexnext = ray_indexcurr - nx
+   else
+      rcylnew       = sqrt(x*x + y*y)
+      dummy         = margin*small*z / rcylnew
+      x             = x - x * dummy
+      y             = y - y * dummy
+      z             = z + margin*small*rcylnew
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(4)
+   if(crossequator.and.amrray_mirror_equator) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      iz_n          = 1
+      ray_indexnext = ray_indexcurr
+   else
+      iy_n = iy_loc + 1
+      if(iy_n.le.amr_grid_ny) then
+         ix_n          = ix_loc
+         iz_n          = 1
+         ray_indexnext = ray_indexcurr + nx
+      else
+         rcylnew       = sqrt(x*x + y*y)
+         dummy         = margin*small*z / rcylnew
+         x             = x + x * dummy
+         y             = y + y * dummy
+         z             = z - margin*small*rcylnew
+         ix_n          = -1
+         iy_n          = -1
+         iz_n          = -1
+         ray_indexnext = 0
+      endif
+   endif
+end select
+!
+amrray_ix_next = ix_n
+amrray_iy_next = iy_n
+amrray_iz_next = iz_n
+ray_cart_x     = x
+ray_cart_y     = y
+ray_cart_z     = z
+end subroutine amrray_step_spher_2d_reg
+
+
+!--------------------------------------------------------------------------
+!   SPECIALIZED FAST STEPPER: REGULAR 3D SPHERICAL GRID
+!   Inside-cell step without AMR, spheres, or selfcheck bloat.
+!   Produces bit-identical wall intersections to the general stepper.
+!--------------------------------------------------------------------------
+subroutine amrray_step_spher_3d_reg(ray_dsend,                        &
+                ray_cart_x,ray_cart_y,ray_cart_z,                     &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,            &
+                dxy2_in,dz2_in,                                       &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,           &
+                has_maxda,maxda_val)
+implicit none
+doubleprecision, intent(in) :: ray_dsend,maxda_val,dxy2_in,dz2_in
+doubleprecision, intent(inout) :: ray_cart_x,ray_cart_y,ray_cart_z
+doubleprecision, intent(in) :: ray_cart_dirx,ray_cart_diry
+doubleprecision, intent(inout) :: ray_cart_dirz
+integer, intent(in) :: ray_indexcurr
+integer, intent(out) :: ray_indexnext
+doubleprecision, intent(out) :: ray_ds
+logical, intent(out) :: arrived
+logical, intent(in) :: has_maxda
+!
+doubleprecision, parameter :: margin = 5.d0
+doubleprecision :: x,y,z,dx,dy,dz
+doubleprecision :: xy2,z2,r02,xydotdxy,zdz,x0dotdir,dxy2,dz2
+doubleprecision :: base_det,det,cross_ds,ds_try,d_rem
+doubleprecision :: st2,ct2,ct2_2,pa,hb,pc,det_h,lhs_c,rhs_c
+doubleprecision :: sp_v,cp_v,dum1,dum2
+doubleprecision :: cross2,maxds_r02,r0,rhs_r0,dummy,rcylnew
+integer :: ix_loc,iy_loc,iz_loc,nx,ny,nxy,icross,ix_n,iy_n,iz_n
+logical :: hit_inner,topquadrant,crossequator,hitmaxphi
+!
+arrived           = .false.
+crossequator      = .false.
+amrray_ispherehit = 0
+hitmaxphi         = .false.
+!
+x  = ray_cart_x
+y  = ray_cart_y
+z  = ray_cart_z
+dx = ray_cart_dirx
+dy = ray_cart_diry
+dz = ray_cart_dirz
+!
+if(amrray_mirror_equator) then
+   if(z.le.0.d0) then
+      if(z.lt.0.d0) then
+         stop 2065
+      elseif(dz.lt.0.d0) then
+         stop 2066
+      endif
+   endif
+endif
+!
+nx     = amr_grid_nx
+ny     = amr_grid_ny
+ix_loc = amrray_ix_curr
+iy_loc = amrray_iy_curr
+iz_loc = amrray_iz_curr
+if((ix_loc.lt.1).or.(iy_loc.lt.1).or.(iz_loc.lt.1).or. &
+   (ix_loc + ((iy_loc - 1) + (iz_loc - 1)*ny)*nx .ne. ray_indexcurr)) then
+   call amr_regular_get_ixyz(ray_indexcurr,ix_loc,iy_loc,iz_loc)
+   amrray_ix_curr = ix_loc
+   amrray_iy_curr = iy_loc
+   amrray_iz_curr = iz_loc
+endif
+!
+xy2      = x*x + y*y
+z2       = z*z
+r02      = xy2 + z2
+xydotdxy = x*dx + y*dy
+zdz      = z*dz
+x0dotdir = xydotdxy + zdz
+!
+icross   = 0
+cross_ds = ray_dsend
+!
+! Inner & outer radial spheres (regular grid: lev = 0)
+!
+base_det  = x0dotdir*x0dotdir - r02
+hit_inner = .false.
+if(x0dotdir.lt.0.d0) then
+   det = base_det + amrray_finegrid_rsq(ix_loc,0)
+   if(det.gt.0.d0) then
+      hit_inner = .true.
+      if(cross_ds.ge.1d50) then
+         ds_try = -x0dotdir - sqrt(det)
+         if(ds_try.lt.0.d0) ds_try = 0.d0
+         if(ds_try.lt.cross_ds) then
+            icross   = 1
+            cross_ds = ds_try
+         endif
+      else
+         d_rem = -x0dotdir - cross_ds
+         if((d_rem.le.0.d0).or.(d_rem*d_rem.lt.det)) then
+            ds_try = -x0dotdir - sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               icross   = 1
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+if(.not.hit_inner) then
+   det = base_det + amrray_finegrid_rsq(ix_loc+1,0)
+   if(det.gt.0.d0) then
+      if(cross_ds.ge.1d50) then
+         ds_try = -x0dotdir + sqrt(det)
+         if(ds_try.lt.0.d0) ds_try = 0.d0
+         if(ds_try.lt.cross_ds) then
+            icross   = 2
+            cross_ds = ds_try
+         endif
+      else
+         d_rem = cross_ds + x0dotdir
+         if((d_rem.gt.0.d0).and.(d_rem*d_rem.gt.det)) then
+            ds_try = -x0dotdir + sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               icross   = 2
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   else
+      ds_try = -x0dotdir
+      if(ds_try.lt.0.d0) ds_try = 0.d0
+      if(ds_try.lt.cross_ds) then
+         icross   = 2
+         cross_ds = ds_try
+      endif
+   endif
+endif
+!
+! Theta cones (regular 3D grid: lev = 0)
+!
+topquadrant = amrray_finegrid_topquad(iy_loc,0)
+if(topquadrant) then
+   if(z.lt.0.d0) stop 3331
+else
+   if(z.gt.0.d0) call amrray_err_spher_z(x,y,z,iy_loc)
+endif
+!
+st2   = amrray_finegrid_th(1,iy_loc,0)
+ct2_2 = amrray_finegrid_th(4,iy_loc,0)
+if(ct2_2.eq.0.d0) then
+   if(dz.ne.0.d0) then
+      ds_try = -z / dz
+      if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
+         if(z.lt.0.d0) then
+            icross = 3
+         else
+            icross = 4
+         endif
+         cross_ds     = ds_try
+         crossequator = .true.
+      endif
+   endif
+endif
+!
+dxy2 = dxy2_in
+dz2  = dz2_in
+!
+if(st2.gt.0.d0) then
+   ct2   = amrray_finegrid_th(2,iy_loc,0)
+   pa    = ct2*dxy2 - st2*dz2
+   hb    = ct2*xydotdxy - st2*zdz
+   pc    = ct2*xy2 - st2*z2
+   det_h = hb*hb - pa*pc
+   if(det_h.gt.0.d0) then
+      if(hb.lt.0.d0) then
+         if(pc.gt.0.d0) then
+            lhs_c = pc + cross_ds*hb
+            if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds + lhs_c.le.0.d0)) then
+               ds_try = pc / (-hb + sqrt(det_h))
+               if(ds_try.lt.cross_ds) then
+                  if(topquadrant) then
+                     icross = 3
+                  else
+                     icross = 4
+                  endif
+                  cross_ds = ds_try
+               endif
+            endif
+         endif
+      elseif(pa.lt.0.d0) then
+         rhs_c = -pa*cross_ds - hb
+         if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.le.0.d0))) then
+            ds_try = -(hb + sqrt(det_h)) / pa
+            if(ds_try.lt.cross_ds) then
+               if(topquadrant) then
+                  icross = 3
+               else
+                  icross = 4
+               endif
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+if(ct2_2.ne.0.d0) then
+   st2   = amrray_finegrid_th(3,iy_loc,0)
+   ct2   = ct2_2
+   pa    = ct2*dxy2 - st2*dz2
+   hb    = ct2*xydotdxy - st2*zdz
+   pc    = ct2*xy2 - st2*z2
+   det_h = hb*hb - pa*pc
+   if(det_h.gt.0.d0) then
+      if(hb.gt.0.d0) then
+         if(pc.lt.0.d0) then
+            lhs_c = -pc - cross_ds*hb
+            if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds - lhs_c.ge.0.d0)) then
+               ds_try = -pc / (hb + sqrt(det_h))
+               if(ds_try.lt.cross_ds) then
+                  if(topquadrant) then
+                     icross = 4
+                  else
+                     icross = 3
+                  endif
+                  cross_ds = ds_try
+               endif
+            endif
+         endif
+      elseif(pa.gt.0.d0) then
+         rhs_c = pa*cross_ds + hb
+         if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.ge.0.d0))) then
+            ds_try = (-hb + sqrt(det_h)) / pa
+            if(ds_try.lt.cross_ds) then
+               if(topquadrant) then
+                  icross = 4
+               else
+                  icross = 3
+               endif
+               cross_ds = ds_try
+            endif
+         endif
+      endif
+   endif
+endif
+!
+! Phi walls (regular 3D grid: lev = 0)
+!
+sp_v = amrray_finegrid_ph(1,iz_loc,0)
+cp_v = amrray_finegrid_ph(2,iz_loc,0)
+dum2 = dy*cp_v - dx*sp_v
+if(dum2.lt.-small) then
+   dum1 = x*sp_v - y*cp_v
+   if((dum1.le.0.d0).and.((cross_ds.ge.1d50).or.(dum1.gt.cross_ds*dum2))) then
+      ds_try = dum1 / dum2
+      if(ds_try.lt.cross_ds) then
+         icross   = 5
+         cross_ds = ds_try
+      endif
+   endif
+endif
+!
+sp_v = amrray_finegrid_ph(3,iz_loc,0)
+cp_v = amrray_finegrid_ph(4,iz_loc,0)
+dum2 = dy*cp_v - dx*sp_v
+if(dum2.gt.small) then
+   dum1 = x*sp_v - y*cp_v
+   if((dum1.ge.0.d0).and.((cross_ds.ge.1d50).or.(dum1.lt.cross_ds*dum2))) then
+      ds_try = dum1 / dum2
+      if(ds_try.lt.cross_ds) then
+         icross   = 6
+         cross_ds = ds_try
+      endif
+   endif
+endif
+!
+if(has_maxda) then
+   cross2    = max(0.d0, r02 - x0dotdir*x0dotdir)
+   maxds_r02 = maxda_val * r02
+   if(cross2 * cross_ds * cross_ds .gt. maxds_r02 * maxds_r02) then
+      r0     = sqrt(r02)
+      rhs_r0 = maxda_val * r0 * (r0 + cross_ds)
+      if(cross2 * cross_ds * cross_ds .gt. rhs_r0 * rhs_r0) then
+         cross_ds  = rhs_r0 / sqrt(cross2)
+         icross    = 0
+         hitmaxphi = .true.
+      endif
+   endif
+endif
+!
+! Advance ray position & handle equator
+!
+ray_ds = cross_ds
+x      = x + cross_ds * dx
+y      = y + cross_ds * dy
+z      = z + cross_ds * dz
+!
+if(topquadrant) then
+   if(z.lt.0.d0) z = 0.d0
+else
+   if(z.gt.0.d0) z = 0.d0
+endif
+if(crossequator) then
+   if(topquadrant) then
+      if(icross.ne.4) crossequator = .false.
+   else
+      if(icross.ne.3) crossequator = .false.
+   endif
+   if(crossequator) then
+      z = 0.d0
+      if(amrray_mirror_equator) ray_cart_dirz = abs(dz)
+   endif
+endif
+!
+amrray_icross = icross
+!
+! Update next cell index and apply vacuum nudge on domain exit
+!
+select case(icross)
+case(0)
+   amrray_ix_next = ix_loc
+   amrray_iy_next = iy_loc
+   amrray_iz_next = iz_loc
+   ray_indexnext  = ray_indexcurr
+   arrived        = (.not.hitmaxphi)
+   ray_cart_x     = x
+   ray_cart_y     = y
+   ray_cart_z     = z
+   return
+case(1)
+   ix_n = ix_loc - 1
+   if(ix_n.ge.1) then
+      iy_n          = iy_loc
+      iz_n          = iz_loc
+      ray_indexnext = ray_indexcurr - 1
+   else
+      dummy         = 1.d0 - margin*small
+      x             = x * dummy
+      y             = y * dummy
+      z             = z * dummy
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(2)
+   ix_n = ix_loc + 1
+   if(ix_n.le.nx) then
+      iy_n          = iy_loc
+      iz_n          = iz_loc
+      ray_indexnext = ray_indexcurr + 1
+   else
+      dummy         = 1.d0 + margin*small
+      x             = x * dummy
+      y             = y * dummy
+      z             = z * dummy
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(3)
+   iy_n = iy_loc - 1
+   if(iy_n.ge.1) then
+      ix_n          = ix_loc
+      iz_n          = iz_loc
+      ray_indexnext = ray_indexcurr - nx
+   else
+      rcylnew       = sqrt(x*x + y*y)
+      dummy         = margin*small*z / rcylnew
+      x             = x - x * dummy
+      y             = y - y * dummy
+      z             = z + margin*small*rcylnew
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(4)
+   if(crossequator.and.amrray_mirror_equator) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      iz_n          = iz_loc
+      ray_indexnext = ray_indexcurr
+   else
+      iy_n = iy_loc + 1
+      if(iy_n.le.ny) then
+         ix_n          = ix_loc
+         iz_n          = iz_loc
+         ray_indexnext = ray_indexcurr + nx
+      else
+         rcylnew       = sqrt(x*x + y*y)
+         dummy         = margin*small*z / rcylnew
+         x             = x + x * dummy
+         y             = y + y * dummy
+         z             = z - margin*small*rcylnew
+         ix_n          = -1
+         iy_n          = -1
+         iz_n          = -1
+         ray_indexnext = 0
+      endif
+   endif
+case(5)
+   nxy  = nx * ny
+   iz_n = iz_loc - 1
+   if(iz_n.ge.1) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      ray_indexnext = ray_indexcurr - nxy
+   elseif(amr_cyclic_xyz(3)) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      iz_n          = amr_grid_nz
+      ray_indexnext = ray_indexcurr + (amr_grid_nz - 1)*nxy
+   else
+      x             = x + margin*small*y
+      y             = y - margin*small*x
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+case(6)
+   nxy  = nx * ny
+   iz_n = iz_loc + 1
+   if(iz_n.le.amr_grid_nz) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      ray_indexnext = ray_indexcurr + nxy
+   elseif(amr_cyclic_xyz(3)) then
+      ix_n          = ix_loc
+      iy_n          = iy_loc
+      iz_n          = 1
+      ray_indexnext = ray_indexcurr - (amr_grid_nz - 1)*nxy
+   else
+      x             = x - margin*small*y
+      y             = y + margin*small*x
+      ix_n          = -1
+      iy_n          = -1
+      iz_n          = -1
+      ray_indexnext = 0
+   endif
+end select
+!
+amrray_ix_next = ix_n
+amrray_iy_next = iy_n
+amrray_iz_next = iz_n
+ray_cart_x     = x
+ray_cart_y     = y
+ray_cart_z     = z
+end subroutine amrray_step_spher_3d_reg
+
+
+!--------------------------------------------------------------------------
+!   THIN DISPATCHER FOR SPHERICAL RAY STEPPING
+!   Routes regular 2D/3D inside-cell steps to compact register-friendly
+!   steppers and falls back to the general routine for outside-grid/AMR.
+!--------------------------------------------------------------------------
 subroutine amrray_find_next_location_spher(ray_dsend,                &
+                ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,          &
+                distmin,levelnext,maxdeltasina)
+implicit none
+doubleprecision :: ray_cart_x,ray_cart_y,ray_cart_z
+doubleprecision :: ray_cart_dirx,ray_cart_diry,ray_cart_dirz
+doubleprecision :: ray_dsend,ray_ds
+doubleprecision, optional :: distmin
+integer,optional :: levelnext
+doubleprecision, optional :: maxdeltasina
+integer :: ray_indexcurr,ray_indexnext
+logical :: arrived
+logical :: no_sphere
+!
+if((ray_indexcurr.gt.0).and.(.not.amr_tree_present).and. &
+   (.not.amrray_selfcheck).and.(.not.present(distmin)).and.(amr_ydim.ne.0)) then
+   if(allocated(amrray_spheres_sphidx)) then
+      no_sphere = (amrray_spheres_sphidx(ray_indexcurr).eq.0)
+   else
+      no_sphere = .true.
+   endif
+   if(no_sphere) then
+      if(amr_zdim.eq.0) then
+         if(present(maxdeltasina)) then
+            call amrray_step_spher_2d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                           &
+                 ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry,           &
+                 ray_cart_dirz*ray_cart_dirz,                                         &
+                 ray_indexcurr,ray_indexnext,                                         &
+                 ray_ds,arrived,.true.,maxdeltasina)
+         else
+            call amrray_step_spher_2d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                           &
+                 ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry,           &
+                 ray_cart_dirz*ray_cart_dirz,                                         &
+                 ray_indexcurr,ray_indexnext,                                         &
+                 ray_ds,arrived,.false.,0.d0)
+         endif
+      else
+         if(present(maxdeltasina)) then
+            call amrray_step_spher_3d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                           &
+                 ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry,           &
+                 ray_cart_dirz*ray_cart_dirz,                                         &
+                 ray_indexcurr,ray_indexnext,                                         &
+                 ray_ds,arrived,.true.,maxdeltasina)
+         else
+            call amrray_step_spher_3d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                           &
+                 ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry,           &
+                 ray_cart_dirz*ray_cart_dirz,                                         &
+                 ray_indexcurr,ray_indexnext,                                         &
+                 ray_ds,arrived,.false.,0.d0)
+         endif
+      endif
+      return
+   endif
+endif
+!
+call amrray_find_next_location_spher_general(ray_dsend,              &
+                ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                ray_indexcurr,ray_indexnext,ray_ds,arrived,          &
+                distmin,levelnext,maxdeltasina)
+end subroutine amrray_find_next_location_spher
+
+
+!--------------------------------------------------------------------------
+subroutine amrray_find_next_location_spher_general(ray_dsend,        &
                 ray_cart_x,ray_cart_y,ray_cart_z,                    &
                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
                 ray_indexcurr,ray_indexnext,ray_ds,arrived,          &
@@ -2755,11 +4589,14 @@ doubleprecision :: axi(1:2,1:3),bxi(1:2,1:3)
 doubleprecision :: angvec(1:3),sinang
 !
 doubleprecision :: fact,xt,yt,zt,dummy,ds_r1,ds_r2,ds_t1,ds_t2,ds_p1,ds_p2
-integer :: idy,idz,ix,iy,iz,iddr,ilr,idir
+integer :: idy,idz,ix,iy,iz,iddr,ilr,idir,ix_loc,iy_loc,iz_loc,lev_loc
 !integer :: idx
 doubleprecision :: r02,r0,rc0,theta0,phi0,cross_ds,ct2,st2,det,r002,r00
 doubleprecision :: s00,sdet,sgnz,x00,y00,z00,x00dotdir,x0dotdir
 doubleprecision :: ds_try,dum,dum1,dum2,pa,pb,pc,eps
+doubleprecision :: base_det,dxy2,dz2,xy2,z2,xydotdxy,zdz,hb,det_h,ct2_2
+doubleprecision :: cross2,maxds_r02,rhs_r0,d_rem,lhs_c,rhs_c,sp_v,cp_v
+logical :: hit_inner
 doubleprecision :: r_r1,r_r2,r_t1,r_t2,r_p1,r_p2
 doubleprecision :: theta_r1,theta_r2,theta_t1,theta_t2,theta_p1,theta_p2
 doubleprecision :: phi_r1,phi_r2,phi_t1,phi_t2,phi_p1,phi_p2
@@ -2852,33 +4689,17 @@ endif
 !zbk = ray_cart_z
 !!######################################
 !
-! Determine location in (r,theta,phi)
-! Note: phi in [0,2*pi], theta in [0,pi]. Possibly mirror in theta=pi/2.
-! Note: most of this is only necessary for self-checking, but if the
-! amrray_cell is not associated, then we need all this nevertheless
+! Determine location in (r,theta,phi) ONLY when outside cell or self-checking.
+! Inside a cell during normal stepping, only r02 is needed for geometry!
 !
 r02    = ray_cart_x*ray_cart_x + ray_cart_y*ray_cart_y + ray_cart_z*ray_cart_z
-r0     = sqrt(r02)
-theta0 = acos(ray_cart_z/(r0+1d-199))
-if(ray_cart_x.eq.0.d0) then
-   if(ray_cart_y.ge.0.d0) then
-      phi0   = pihalf
-   else
-      phi0   = 3.d0*pihalf 
-   endif
-else
-   phi0   = atan(ray_cart_y/ray_cart_x)
-   if(ray_cart_x.gt.0.d0) then
-      if(ray_cart_y.lt.0.d0) then
-         phi0   = phi0 + twopi
-      endif
-   else
-      phi0   = phi0 + pi
-   endif
+if((ray_indexcurr.le.0).or.amrray_selfcheck) then
+   r0     = sqrt(r02)
+   theta0 = acos(max(-1.d0, min(1.d0, ray_cart_z/(r0+1d-199))))
+   phi0   = atan2(ray_cart_y, ray_cart_x)
+   if(phi0.lt.0.d0) phi0 = phi0 + twopi
+   if((phi0.lt.0.d0).or.(phi0.gt.twopi)) stop 1309
 endif
-!################################
-if((phi0.lt.0.d0).or.(phi0.gt.twopi)) stop 1309
-!################################
 !
 ! If cell index = 0, then go look for the cell, else simply link to the cell
 !
@@ -2889,43 +4710,62 @@ if(ray_indexcurr.gt.0) then
    !
    if(amr_tree_present) then
       !
-      ! If the AMR tree is present, then link the amrray_cell
+      ! If the AMR tree is present, reuse amrray_cell if already consistent
       !
-      amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
+      if(.not.associated(amrray_cell)) then
+         amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
+      elseif(amrray_cell%leafindex.ne.ray_indexcurr) then
+         amrray_cell => amr_index_to_leaf(ray_indexcurr)%link
+      endif
       if(.not.associated(amrray_cell)) then
          write(stdo,*) 'ERROR in amrray module: Cell ',ray_indexcurr,   &
               ' is not assigned. It does not exist.'
          stop 6023
       endif
-      do iddr=1,3
-         axi(1,iddr) = amr_finegrid_xi(amrray_cell%ixyzf(iddr),iddr,amrray_cell%level)
-         axi(2,iddr) = amr_finegrid_xi(amrray_cell%ixyzf(iddr)+1,iddr,amrray_cell%level)
-      enddo
+      lev_loc = amrray_cell%level
+      ix_loc  = amrray_cell%ixyzf(1)
+      iy_loc  = amrray_cell%ixyzf(2)
+      iz_loc  = amrray_cell%ixyzf(3)
+      if(amrray_selfcheck) then
+         axi(1,1) = amr_finegrid_xi(ix_loc,1,lev_loc)
+         axi(2,1) = amr_finegrid_xi(ix_loc+1,1,lev_loc)
+         axi(1,2) = amr_finegrid_xi(iy_loc,2,lev_loc)
+         axi(2,2) = amr_finegrid_xi(iy_loc+1,2,lev_loc)
+         axi(1,3) = amr_finegrid_xi(iz_loc,3,lev_loc)
+         axi(2,3) = amr_finegrid_xi(iz_loc+1,3,lev_loc)
+      endif
    else
       !
-      ! If we have a regular grid, then find the amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
+      ! If we have a regular grid, reuse amrray_ix/iy/iz_curr if already consistent
       !
-      call amr_regular_get_ixyz(ray_indexcurr,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
-      axi(1,1) = amr_finegrid_xi(amrray_ix_curr,1,0)
-      axi(2,1) = amr_finegrid_xi(amrray_ix_curr+1,1,0)
-      axi(1,2) = amr_finegrid_xi(amrray_iy_curr,2,0)
-      axi(2,2) = amr_finegrid_xi(amrray_iy_curr+1,2,0)
-      axi(1,3) = amr_finegrid_xi(amrray_iz_curr,3,0)
-      axi(2,3) = amr_finegrid_xi(amrray_iz_curr+1,3,0)
+      if((amrray_ix_curr.lt.1).or.(amrray_iy_curr.lt.1).or.(amrray_iz_curr.lt.1).or. &
+           (amrray_ix_curr+((amrray_iy_curr-1)+(amrray_iz_curr-1)*amr_grid_ny)*amr_grid_nx.ne.ray_indexcurr)) then
+         call amr_regular_get_ixyz(ray_indexcurr,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+      endif
+      lev_loc = 0
+      ix_loc  = amrray_ix_curr
+      iy_loc  = amrray_iy_curr
+      iz_loc  = amrray_iz_curr
+      if(amrray_selfcheck) then
+         axi(1,1) = amr_finegrid_xi(ix_loc,1,0)
+         axi(2,1) = amr_finegrid_xi(ix_loc+1,1,0)
+         axi(1,2) = amr_finegrid_xi(iy_loc,2,0)
+         axi(2,2) = amr_finegrid_xi(iy_loc+1,2,0)
+         axi(1,3) = amr_finegrid_xi(iz_loc,3,0)
+         axi(2,3) = amr_finegrid_xi(iz_loc+1,3,0)
+      endif
    endif
    !
    ! Since we computed phi0 from x,y,z, we may have an uncertainty of
-   ! phi0 near the phi0=0,2*pi boundary. Check this.
+   ! phi0 near the phi0=0,2*pi boundary. Check this (only if selfcheck).
    !
-   if((phi0.le.small).or.(phi0.ge.twopi-small)) then
-      !
-      ! Yes, we may have this problem. So check out in which regime
-      ! we are.
-      !
-      if(axi(1,3).eq.0.d0) then
-         phi0=0.d0
-      elseif(axi(2,3).eq.twopi) then
-         phi0=twopi
+   if(amrray_selfcheck) then
+      if((phi0.le.small).or.(phi0.ge.twopi-small)) then
+         if(axi(1,3).eq.0.d0) then
+            phi0=0.d0
+         elseif(axi(2,3).eq.twopi) then
+            phi0=twopi
+         endif
       endif
    endif
 elseif(ray_indexcurr.eq.0) then
@@ -4038,6 +5878,7 @@ if(ray_indexcurr.le.0) then
          !
          ! Yes, hit a sphere, so we update the position and exit
          !
+         ray_ds     = ds_sphere0
          ray_cart_x = ray_cart_x + ds_sphere0 * ray_cart_dirx
          ray_cart_y = ray_cart_y + ds_sphere0 * ray_cart_diry
          ray_cart_z = ray_cart_z + ds_sphere0 * ray_cart_dirz
@@ -4053,6 +5894,7 @@ if(ray_indexcurr.le.0) then
          !
          ! No sphere hit, just exit and say that we arrived.
          !
+         ray_ds  = 0.d0
          arrived = .true.
       endif
       !
@@ -4070,6 +5912,7 @@ if(ray_indexcurr.le.0) then
       !
       ! Nope, we arrived at the end point
       !
+      ray_ds     = ray_dsend
       ray_cart_x = ray_cart_x + ray_dsend * ray_cart_dirx
       ray_cart_y = ray_cart_y + ray_dsend * ray_cart_diry
       ray_cart_z = ray_cart_z + ray_dsend * ray_cart_dirz
@@ -4091,6 +5934,7 @@ if(ray_indexcurr.le.0) then
    !
    ! We are entering the grid. Check out where, and update things.
    !
+   ray_ds = cross_ds
    if(amrray_icross.eq.1) then
       !
       ! Entering the grid from inner radius. 
@@ -4670,30 +6514,69 @@ else
    ! could not be used.
    !
    ! Try out a crossing with inner radius cell wall.
-   ! Only if ray is moving inward. It is always the smaller of the two.
+   ! Only if ray is moving inward. If inner sphere is hit, it is guaranteed
+   ! strictly closer than outer sphere so outer-radius sqrt can be skipped.
+   ! Also skip sqrt(det) when exact quadratic bound proves ds_try >= cross_ds.
    !
+   base_det  = x0dotdir*x0dotdir - r02
+   hit_inner = .false.
    if(x0dotdir.lt.0.d0) then
-      det       = x0dotdir*x0dotdir + axi(1,1)**2 - r02
+      det = base_det + amrray_finegrid_rsq(ix_loc,lev_loc)
       if(det.gt.0.d0) then
-         ds_try = -x0dotdir - sqrt(det)
-         if(ds_try.lt.0.d0) ds_try = 0.d0   ! Could happen due to round-off errors
-         if(ds_try.lt.cross_ds) then
-            amrray_icross = 1
-            cross_ds = ds_try
+         hit_inner = .true.
+         if(cross_ds.ge.1d50) then
+            ds_try = -x0dotdir - sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               amrray_icross = 1
+               cross_ds = ds_try
+            endif
+         else
+            d_rem = -x0dotdir - cross_ds
+            if((d_rem.le.0.d0).or.(d_rem*d_rem.lt.det)) then
+               ds_try = -x0dotdir - sqrt(det)
+               if(ds_try.lt.0.d0) ds_try = 0.d0
+               if(ds_try.lt.cross_ds) then
+                  amrray_icross = 1
+                  cross_ds = ds_try
+               endif
+            endif
          endif
       endif
    endif
    !
-   ! Try out crossing with outer radius.
-   ! Since we are within the cell the solution must be
-   ! the largest of the two.
+   ! Try out crossing with outer radius (only needed if inner sphere was missed).
+   ! Since we are within the cell the solution must be the largest of the two.
    !
-   det       = x0dotdir*x0dotdir + axi(2,1)**2 - r02
-   ds_try    = -x0dotdir + sqrt(det)
-   if(ds_try.lt.0.d0) ds_try = 0.d0    ! Could happen due to round-off errors
-   if(ds_try.lt.cross_ds) then
-      amrray_icross = 2
-      cross_ds = ds_try
+   if(.not.hit_inner) then
+      det = base_det + amrray_finegrid_rsq(ix_loc+1,lev_loc)
+      if(det.gt.0.d0) then
+         if(cross_ds.ge.1d50) then
+            ds_try = -x0dotdir + sqrt(det)
+            if(ds_try.lt.0.d0) ds_try = 0.d0
+            if(ds_try.lt.cross_ds) then
+               amrray_icross = 2
+               cross_ds = ds_try
+            endif
+         else
+            d_rem = cross_ds + x0dotdir
+            if((d_rem.gt.0.d0).and.(d_rem*d_rem.gt.det)) then
+               ds_try = -x0dotdir + sqrt(det)
+               if(ds_try.lt.0.d0) ds_try = 0.d0
+               if(ds_try.lt.cross_ds) then
+                  amrray_icross = 2
+                  cross_ds = ds_try
+               endif
+            endif
+         endif
+      else
+         ds_try = -x0dotdir
+         if(ds_try.lt.0.d0) ds_try = 0.d0
+         if(ds_try.lt.cross_ds) then
+            amrray_icross = 2
+            cross_ds = ds_try
+         endif
+      endif
    endif
    ! 
    ! Check if the theta dimension is active (if not, then we are doing
@@ -4703,55 +6586,36 @@ else
       !
       ! First check if we are in the top or bottom quadrant
       !
-      if(axi(1,2).lt.pihalf) then
-         topquadrant = .true.
-         sgnz        = 1.d0
+      topquadrant = amrray_finegrid_topquad(iy_loc,lev_loc)
+      if(topquadrant) then
+         sgnz = 1.d0
          if(ray_cart_z.lt.0.d0) stop 3331
       else
-         topquadrant = .false.
-         sgnz        = -1.d0
+         sgnz = -1.d0
          if(ray_cart_z.gt.0.d0) then
             write(stdo,*) 'ERROR in spherical coordinates'
-            write(stdo,*) ray_cart_z,axi(1,2),r0,theta0,phi0
+            write(stdo,*) ray_cart_x,ray_cart_y,ray_cart_z,amr_finegrid_xi(iy_loc,2,lev_loc)
             stop 3332
          endif
       endif
       !
-      ! Check if the cell touches the equatorial plane
+      ! Load packed (st2_1, ct2_1, st2_2, ct2_2) from a single 32-byte cache block
       !
-      if(amr_tree_present) then
-         !
-         ! If the AMR tree is present, then we use that
-         !
-         cossindum = amrray_finegrid_costsq2(amrray_cell%ixyzf(2),amrray_cell%level)
-      else
-         !
-         ! If the grid is regular, we use amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
-         !
-         cossindum = amrray_finegrid_costsq2(amrray_iy_curr,0)
-      endif
-      if(cossindum.eq.0.d0) then
+      st2   = amrray_finegrid_th(1,iy_loc,lev_loc)
+      ct2_2 = amrray_finegrid_th(4,iy_loc,lev_loc)
+      if(ct2_2.eq.0.d0) then
          !
          ! This is simple: just the crossing with the z=0-plane
          !
          if(ray_cart_dirz.ne.0.d0) then
             ds_try = -ray_cart_z / ray_cart_dirz
             if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
-               !
-               ! Yes, we have a valid crossing
-               !
                if(ray_cart_z.lt.0.d0) then
-                  !
-                  ! We cross from below
-                  !
-                  amrray_icross   = 3
+                  amrray_icross = 3
                   cross_ds = ds_try
                   crossequator = .true.
                else
-                  !
-                  ! We cross from above
-                  !
-                  amrray_icross   = 4
+                  amrray_icross = 4
                   cross_ds = ds_try
                   crossequator = .true.
                endif
@@ -4759,101 +6623,51 @@ else
          endif
       endif
       !
-      ! Now check for crossing with theta=constant cone: the one farthest
-      ! away from the midplane. Since we are definitely inside this cell
-      ! this means that we are currently outside this cone.
+      ! Precompute shared quadratic terms for both theta cones once
       !
-      if(amr_tree_present) then
-         !
-         ! If the AMR tree is present, then use that
-         !
-         st2   = amrray_finegrid_sintsq1(amrray_cell%ixyzf(2),amrray_cell%level)
-         ct2   = amrray_finegrid_costsq1(amrray_cell%ixyzf(2),amrray_cell%level)
-      else
-         !
-         ! If the grid is regular, then use amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
-         !
-         st2   = amrray_finegrid_sintsq1(amrray_iy_curr,0)
-         ct2   = amrray_finegrid_costsq1(amrray_iy_curr,0)
+      if((st2.gt.0.d0).or.(ct2_2.ne.0.d0)) then
+         dxy2     = ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry
+         dz2      = ray_cart_dirz*ray_cart_dirz
+         xy2      = ray_cart_x*ray_cart_x + ray_cart_y*ray_cart_y
+         z2       = ray_cart_z*ray_cart_z
+         xydotdxy = ray_cart_dirx*ray_cart_x + ray_cart_diry*ray_cart_y
+         zdz      = ray_cart_dirz*ray_cart_z
       endif
       !
-      ! Be careful if st2=0.d0: this means that this theta=const wall of
-      ! the cell is in fact the z-axis, which is infinitely thin and 
-      ! should therefore never yield a hit. Since I do not want to be
-      ! compiler dependent, I do not want this to depend on the precise
-      ! rounding-off way of formulae, so I do a real check here. Note 
-      ! that I only have to check this for the theta1 wall, because that
-      ! is by definition the one closest to the z-axis.
+      ! Crossing with theta1 cone (farthest from midplane, currently outside cone).
+      ! Reject non-winning cones via exact f(cross_ds) bound before sqrt/div.
       !
       if(st2.gt.0.d0) then
-         !
-         ! Compute some of the coefficients
-         !
-         pa    = ct2*(ray_cart_dirx**2+ray_cart_diry**2)-st2*ray_cart_dirz**2
-         pb    = 2.d0*ct2*(ray_cart_dirx*ray_cart_x + ray_cart_diry*ray_cart_y) - &
-                 2.d0*st2*ray_cart_dirz*ray_cart_z
-         pc    = ct2*(ray_cart_x**2+ray_cart_y**2)-st2*ray_cart_z**2
-         !
-         ! Compute eps == 4*pa*pc/pb^2
-         !
-         eps   = 4.d0*pa*pc/(pb*pb+1d-99)
-         ! 
-         ! Now check out if there is a solution
-         !
-         det   = pb**2 - 4.d0*pa*pc
-         if(det.gt.0.d0) then
-            !
-            ! If |eps| < eps_thres and pb<0 use, instead of the normal
-            ! formula, a Taylor series to remove near-cancellation of terms.
-            !
-            if((abs(eps).lt.eps_thres).and.(pb.lt.0.d0)) then
-               !
-               ! Taylor series: 
-               !
-               !  1-sqrt(1-eps) = (1/2)*x + (1/8)*x^2 + (1/16)*x^3
-               !                  + (5/128)*x^4 + ...
-               !
-               ds_try = ( pc / abs(pb) ) * ( 1.d0 + 0.25d0*eps + &
-                          0.125d0*eps**2 + (5.d0/64.d0)*eps**3 )
-               if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
-                  if(topquadrant) then
-                     amrray_icross   = 3
-                  else
-                     amrray_icross   = 4
+         ct2   = amrray_finegrid_th(2,iy_loc,lev_loc)
+         pa    = ct2*dxy2 - st2*dz2
+         hb    = ct2*xydotdxy - st2*zdz
+         pc    = ct2*xy2 - st2*z2
+         det_h = hb*hb - pa*pc
+         if(det_h.gt.0.d0) then
+            if(hb.lt.0.d0) then
+               if(pc.gt.0.d0) then
+                  lhs_c = pc + cross_ds*hb
+                  if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds + lhs_c.le.0.d0)) then
+                     ds_try = pc / (-hb + sqrt(det_h))
+                     if(ds_try.lt.cross_ds) then
+                        if(topquadrant) then
+                           amrray_icross = 3
+                        else
+                           amrray_icross = 4
+                        endif
+                        cross_ds = ds_try
+                     endif
                   endif
-                  cross_ds = ds_try
                endif
-               !
-            else               
-               !
-               ! Normal formula:
-               !
-               ! Two scenarios in one:
-               !
-               ! pa>0:
-               ! Ray will cut through either the top or the bottom cone
-               ! twice. Since we are outside the cone, the smallest 
-               ! positive solution is the one: ds=-0.5*(pb+sdet)/pa.
-               !
-               ! pa<0:
-               ! Ray will cut through both the top and the bottom cone.
-               ! There will be a positive and a negative ds. We need
-               ! the positive one. Happens also to be -0.5*(pb+sdet)/pa.
-               !
-               ! NOTE: In principle we should also check if we cross the
-               !       right one of the two cones (top/bottom). But this
-               !       is done automatically, because if it is the wrong
-               !       cone, the ds_try will be overruled (now or later)
-               !       because there will be a smaller one.
-               !
-               if(pa.ne.0.d0) then
-                  sdet    = sqrt(det)
-                  ds_try  = - 0.5d0 * ( pb + sdet ) / pa
-                  if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
+            elseif(pa.lt.0.d0) then
+               rhs_c = -pa*cross_ds - hb
+               if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.le.0.d0))) then
+                  ds_try = -(hb + sqrt(det_h)) / pa
+                  if(ds_try.lt.cross_ds) then
                      if(topquadrant) then
-                        amrray_icross   = 3
+                        amrray_icross = 3
                      else
-                        amrray_icross   = 4
+                        amrray_icross = 4
                      endif
                      cross_ds = ds_try
                   endif
@@ -4862,93 +6676,41 @@ else
          endif
       endif
       !
-      ! Now check for crossing with theta=constant cone: the one closest
-      ! to the midplane. Since we are definitely inside this cell
-      ! this means that we are currently inside this cone.
+      ! Crossing with theta2 cone (closest to midplane, currently inside cone).
+      ! Reject non-winning cones via exact f(cross_ds) bound before sqrt/div.
       !
-      if(amr_tree_present) then
-         !
-         ! If the AMR tree is present, then use that
-         !
-         st2   = amrray_finegrid_sintsq2(amrray_cell%ixyzf(2),amrray_cell%level)
-         ct2   = amrray_finegrid_costsq2(amrray_cell%ixyzf(2),amrray_cell%level)
-      else
-         !
-         ! If the grid is regular, then use amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
-         !
-         st2   = amrray_finegrid_sintsq2(amrray_iy_curr,0)
-         ct2   = amrray_finegrid_costsq2(amrray_iy_curr,0)
-      endif
-      !
-      ! But do this check only if it has not yet been done before for
-      ! the equator crossing
-      !
-      if(ct2.ne.0.d0) then
-         !
-         ! Compute some of the coefficients
-         !
-         pa    = ct2*(ray_cart_dirx**2+ray_cart_diry**2)-st2*ray_cart_dirz**2
-         pb    = 2.d0*ct2*(ray_cart_dirx*ray_cart_x + ray_cart_diry*ray_cart_y) - &
-                 2.d0*st2*ray_cart_dirz*ray_cart_z
-         pc    = ct2*(ray_cart_x**2+ray_cart_y**2)-st2*ray_cart_z**2
-         !
-         ! Compute eps == 4*pa*pc/pb^2
-         !
-         eps   = 4.d0*pa*pc/(pb*pb+1d-99)
-         ! 
-         ! Now check out if there is a solution
-         !
-         det   = pb**2 - 4.d0*pa*pc
-         if(det.gt.0.d0) then
-            !
-            ! If |eps| < eps_thres and pb>0 use, instead of the normal
-            ! formula, a Taylor series to remove near-cancellation of terms.
-            !
-            if((abs(eps).lt.eps_thres).and.(pb.gt.0.d0)) then
-               !
-               ! Taylor series: 
-               !
-               !  1-sqrt(1-eps) = (1/2)*x + (1/8)*x^2 + (1/16)*x^3
-               !                  + (5/128)*x^4 + ...
-               !
-               ds_try = - ( pc / pb ) * ( 1.d0 + 0.25d0*eps +   &
-                         0.125d0*eps**2 + (5.d0/64.d0)*eps**3 )
-               if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
-                  if(topquadrant) then
-                     amrray_icross   = 4
-                  else
-                     amrray_icross   = 3
+      if(ct2_2.ne.0.d0) then
+         st2   = amrray_finegrid_th(3,iy_loc,lev_loc)
+         ct2   = ct2_2
+         pa    = ct2*dxy2 - st2*dz2
+         hb    = ct2*xydotdxy - st2*zdz
+         pc    = ct2*xy2 - st2*z2
+         det_h = hb*hb - pa*pc
+         if(det_h.gt.0.d0) then
+            if(hb.gt.0.d0) then
+               if(pc.lt.0.d0) then
+                  lhs_c = -pc - cross_ds*hb
+                  if((cross_ds.ge.1d50).or.(lhs_c.lt.0.d0).or.((pa*cross_ds + hb)*cross_ds - lhs_c.ge.0.d0)) then
+                     ds_try = -pc / (hb + sqrt(det_h))
+                     if(ds_try.lt.cross_ds) then
+                        if(topquadrant) then
+                           amrray_icross = 4
+                        else
+                           amrray_icross = 3
+                        endif
+                        cross_ds = ds_try
+                     endif
                   endif
-                  cross_ds = ds_try
                endif
-               !
-            else               
-               !
-               ! Normal formula:
-               !
-               ! Two scenarios in one:
-               !
-               ! pa>0:
-               ! Ray will cut through either the correct cone twice.
-               ! Since we are inside the cone, the largest of the two 
-               ! de values is the one: ds=-0.5*(pb-sdet)/pa.
-               !
-               ! pa<0:
-               ! Ray will cut through both the top and the bottom cone.
-               ! There will be either two positive or two negative ds
-               ! values. If there are two negative ones, then the ray
-               ! is moving away from the cone to infinity. If the two
-               ! are positive, then we should take the smallest of the
-               ! two. Happens also to be -0.5*(pb-sdet)/pa.
-               !
-               if(pa.ne.0.d0) then
-                  sdet    = sqrt(det)
-                  ds_try  = - 0.5d0 * ( pb - sdet ) / pa
-                  if((ds_try.gt.0.d0).and.(ds_try.lt.cross_ds)) then
+            elseif(pa.gt.0.d0) then
+               rhs_c = pa*cross_ds + hb
+               if((cross_ds.ge.1d50).or.((rhs_c.gt.0.d0).and.((pa*cross_ds + 2.d0*hb)*cross_ds + pc.ge.0.d0))) then
+                  ds_try = (-hb + sqrt(det_h)) / pa
+                  if(ds_try.lt.cross_ds) then
                      if(topquadrant) then
-                        amrray_icross   = 4
+                        amrray_icross = 4
                      else
-                        amrray_icross   = 3
+                        amrray_icross = 3
                      endif
                      cross_ds = ds_try
                   endif
@@ -4958,114 +6720,52 @@ else
       endif
    endif
    !
-   ! Check if phi dimension is active. If not, then we are doing either
-   ! 1-D spherical or 2-D axisymmetric radiative transfer
+   ! Check if phi dimension is active. Skip division unless 0 <= ds_try < cross_ds.
    !
    if(amr_zdim.ne.0) then
-      !
-      ! Find the distance to the crossing with the smallest phi
-      !
-      if(amr_tree_present) then
-         !
-         ! If the AMR tree is present, then use that
-         !
-         dum1 = ray_cart_x*amrray_finegrid_sinp1(amrray_cell%ixyzf(3),amrray_cell%level) - &
-                ray_cart_y*amrray_finegrid_cosp1(amrray_cell%ixyzf(3),amrray_cell%level)
-         dum2 = ray_cart_diry*amrray_finegrid_cosp1(amrray_cell%ixyzf(3),amrray_cell%level) - &
-                ray_cart_dirx*amrray_finegrid_sinp1(amrray_cell%ixyzf(3),amrray_cell%level)
-      else
-         !
-         ! If the grid is regular, then use amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
-         !
-         dum1 = ray_cart_x*amrray_finegrid_sinp1(amrray_iz_curr,0) - &
-                ray_cart_y*amrray_finegrid_cosp1(amrray_iz_curr,0)
-         dum2 = ray_cart_diry*amrray_finegrid_cosp1(amrray_iz_curr,0) - &
-                ray_cart_dirx*amrray_finegrid_sinp1(amrray_iz_curr,0)
-      endif
-      if(dum2.lt.-small) then   ! Thereby selecting also only outgoing rays
-         ds_try = dum1 / dum2
-      else
-         ds_try = -1.d0
-      endif
-      if((ds_try.ge.0.d0).and.(ds_try.lt.cross_ds)) then
-         amrray_icross   = 5
-         cross_ds = ds_try
+      sp_v = amrray_finegrid_ph(1,iz_loc,lev_loc)
+      cp_v = amrray_finegrid_ph(2,iz_loc,lev_loc)
+      dum2 = ray_cart_diry*cp_v - ray_cart_dirx*sp_v
+      if(dum2.lt.-small) then
+         dum1 = ray_cart_x*sp_v - ray_cart_y*cp_v
+         if((dum1.le.0.d0).and.((cross_ds.ge.1d50).or.(dum1.gt.cross_ds*dum2))) then
+            ds_try = dum1 / dum2
+            if(ds_try.lt.cross_ds) then
+               amrray_icross = 5
+               cross_ds = ds_try
+            endif
+         endif
       endif
       !
-      ! Find the distance to the crossing with the largest phi
-      !
-      if(amr_tree_present) then
-         !
-         ! If the AMR tree is present, then use that
-         !
-         dum1 = ray_cart_x*amrray_finegrid_sinp2(amrray_cell%ixyzf(3),amrray_cell%level) - &
-                ray_cart_y*amrray_finegrid_cosp2(amrray_cell%ixyzf(3),amrray_cell%level)
-         dum2 = ray_cart_diry*amrray_finegrid_cosp2(amrray_cell%ixyzf(3),amrray_cell%level) - &
-                ray_cart_dirx*amrray_finegrid_sinp2(amrray_cell%ixyzf(3),amrray_cell%level)
-      else
-         !
-         ! If the grid is regular, then use amrray_ix_curr, amrray_iy_curr, amrray_iz_curr
-         !
-         dum1 = ray_cart_x*amrray_finegrid_sinp2(amrray_iz_curr,0) - &
-                ray_cart_y*amrray_finegrid_cosp2(amrray_iz_curr,0)
-         dum2 = ray_cart_diry*amrray_finegrid_cosp2(amrray_iz_curr,0) - &
-                ray_cart_dirx*amrray_finegrid_sinp2(amrray_iz_curr,0)
-      endif
-      if(dum2.gt.small) then    ! Thereby selecting also only outgoing rays
-         ds_try = dum1 / dum2
-      else
-         ds_try = -1.d0
-      endif
-      if((ds_try.ge.0.d0).and.(ds_try.lt.cross_ds)) then
-         amrray_icross   = 6
-         cross_ds = ds_try
+      sp_v = amrray_finegrid_ph(3,iz_loc,lev_loc)
+      cp_v = amrray_finegrid_ph(4,iz_loc,lev_loc)
+      dum2 = ray_cart_diry*cp_v - ray_cart_dirx*sp_v
+      if(dum2.gt.small) then
+         dum1 = ray_cart_x*sp_v - ray_cart_y*cp_v
+         if((dum1.ge.0.d0).and.((cross_ds.ge.1d50).or.(dum1.lt.cross_ds*dum2))) then
+            ds_try = dum1 / dum2
+            if(ds_try.lt.cross_ds) then
+               amrray_icross = 6
+               cross_ds = ds_try
+            endif
+         endif
       endif
    endif
    !
-   ! If a maximum delta angle is set, then we must assure that the
-   ! next point does not have a larger angle (wrt to the origin) with
-   ! the start of this segment than this maximum delta angle. This is
-   ! important for e.g. line transfer where we must assure that the
-   ! line does not doppler shift too much within a single cell, and
-   ! for the 2-D scattering mode.
+   ! If a maximum delta angle is set, use Lagrange identity |x x dir|^2 = r0^2 - (x.dir)^2
+   ! to avoid cross product, division, and sqrt on the common non-clamped path.
    !
    if(present(maxdeltasina)) then
-      !
-      ! Find the cross product between vec x and vec x + cross_dr * vec dir
-      ! Since the cross product of vec x with itself is zero, we can
-      ! also calculate the cross product between vec x and the 
-      ! vector cross_dr * vec dir. 
-      !
-      angvec(1) = ray_cart_y*ray_cart_dirz - ray_cart_z*ray_cart_diry
-      angvec(2) = ray_cart_z*ray_cart_dirx - ray_cart_x*ray_cart_dirz
-      angvec(3) = ray_cart_x*ray_cart_diry - ray_cart_y*ray_cart_dirx
-      !
-      ! Normalize.
-      !
-      ! Note: actually it should be divided by |r|*|r+dir*cross_ds|
-      ! but this is accurate enough for the present purpose.
-      ! It remains an estimation, though
-      !
-      angvec(:) = angvec(:) * cross_ds / ( r0 * ( r0 + cross_ds ) )
-      !
-      ! Calculate the sin(angle)
-      !
-      sinang = sqrt(angvec(1)**2+angvec(2)**2+angvec(3)**2)
-      !
-      ! Now check
-      !
-      if(sinang.gt.maxdeltasina) then
-         !
-         ! So indeed the angle threatens to become too large, so
-         ! decrease the step
-         !
-         cross_ds = cross_ds * maxdeltasina / sinang
-         !
-         ! And tell the rest of the routine that we are not 
-         ! crossing a cell wall after all
-         !
-         amrray_icross   = 0
-         hitmaxphi       = .true.
+      cross2 = max(0.d0, r02 - x0dotdir*x0dotdir)
+      maxds_r02 = maxdeltasina * r02
+      if(cross2 * cross_ds * cross_ds .gt. maxds_r02 * maxds_r02) then
+         r0 = sqrt(r02)
+         rhs_r0 = maxdeltasina * r0 * (r0 + cross_ds)
+         if(cross2 * cross_ds * cross_ds .gt. rhs_r0 * rhs_r0) then
+            cross_ds      = rhs_r0 / sqrt(cross2)
+            amrray_icross = 0
+            hitmaxphi     = .true.
+         endif
       endif
    endif
    !
@@ -5128,6 +6828,7 @@ else
    !
    ! Compute the new position
    !
+   ray_ds     = cross_ds
    ray_cart_x = ray_cart_x + cross_ds * ray_cart_dirx
    ray_cart_y = ray_cart_y + cross_ds * ray_cart_diry
    ray_cart_z = ray_cart_z + cross_ds * ray_cart_dirz
@@ -5629,7 +7330,7 @@ else
    endif
 endif
 !
-end subroutine amrray_find_next_location_spher
+end subroutine amrray_find_next_location_spher_general
 
 
 
@@ -5989,6 +7690,17 @@ if(allocated(amrray_finegrid_sinp1)) deallocate(amrray_finegrid_sinp1)
 if(allocated(amrray_finegrid_sinp2)) deallocate(amrray_finegrid_sinp2)
 if(allocated(amrray_finegrid_cosp1)) deallocate(amrray_finegrid_cosp1)
 if(allocated(amrray_finegrid_cosp2)) deallocate(amrray_finegrid_cosp2)
+if(allocated(amrray_finegrid_rsq)) deallocate(amrray_finegrid_rsq)
+if(allocated(amrray_finegrid_th)) deallocate(amrray_finegrid_th)
+if(allocated(amrray_finegrid_ph)) deallocate(amrray_finegrid_ph)
+if(allocated(amrray_finegrid_topquad)) deallocate(amrray_finegrid_topquad)
+if(allocated(amrray_leaf_info)) deallocate(amrray_leaf_info)
+if(allocated(amrray_leaf_bounds)) deallocate(amrray_leaf_bounds)
+if(allocated(amrray_node_child)) deallocate(amrray_node_child)
+if(allocated(amrray_node_xc)) deallocate(amrray_node_xc)
+amrray_leaf_flat_ready = .false.
+amrray_leaf_nmax = 0
+amrray_node_nmax = 0
 if(allocated(amrray_spheres_r)) deallocate(amrray_spheres_r)
 if(allocated(amrray_spheres_pos)) deallocate(amrray_spheres_pos)
 if(allocated(amrray_spheres_outsidegrid)) deallocate(amrray_spheres_outsidegrid)
