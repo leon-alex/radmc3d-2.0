@@ -4136,3 +4136,89 @@ void radmc_fmt_e13_6_t3d_row(
     }
 }
 
+/* ============================================================================
+ * Hybrid-core P-core-first Linux CPU affinity (safe, non-intrusive).
+ * Restricts unpinned runs (when nthreads < n_online_cpus and user has not set
+ * taskset/OMP_PROC_BIND/OMP_PLACES/GOMP_CPU_AFFINITY) to the fastest frequency
+ * tier(s) needed for nthreads, preventing 1-4T runs from landing on E/LPE cores
+ * and 5-12T runs from spilling across tiles onto LPE cores.
+ * ============================================================================ */
+void radmc_pin_pcores_if_auto(int nthreads)
+{
+#ifdef __linux__
+    if (nthreads <= 0) return;
+    if (getenv("OMP_PROC_BIND") != NULL ||
+        getenv("OMP_PLACES") != NULL ||
+        getenv("GOMP_CPU_AFFINITY") != NULL) {
+        return;
+    }
+
+    cpu_set_t orig_set;
+    CPU_ZERO(&orig_set);
+    if (sched_getaffinity(0, sizeof(orig_set), &orig_set) != 0) return;
+
+    const long n_online = sysconf(_SC_NPROCESSORS_ONLN);
+    const int n_avail   = CPU_COUNT(&orig_set);
+    if (n_online <= 1 || n_avail <= 1) return;
+    /* Never override explicit user/scheduler taskset or cgroup CPU pinning */
+    if (n_avail < (int)n_online) return;
+    if (nthreads >= n_avail) return;
+
+    int cpus[1024];
+    long freqs[1024];
+    int n_found = 0;
+    long f_min = 0, f_max = 0;
+
+    for (int c = 0; c < CPU_SETSIZE && c < 1024; ++c) {
+        if (!CPU_ISSET(c, &orig_set)) continue;
+        char path[128];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+        FILE *fp = fopen(path, "r");
+        if (!fp) return; /* Not a cpufreq Linux host (e.g., VM/container): leave untouched */
+        long f = 0;
+        const int ok = (fscanf(fp, "%ld", &f) == 1 && f > 0);
+        fclose(fp);
+        if (!ok) return;
+        cpus[n_found]  = c;
+        freqs[n_found] = f;
+        if (n_found == 0 || f < f_min) f_min = f;
+        if (n_found == 0 || f > f_max) f_max = f;
+        ++n_found;
+    }
+
+    if (n_found != n_avail || f_max <= f_min) return; /* Homogeneous CPU: no-op */
+
+    /* Sort descending by max_freq, tie-breaking by ascending cpu_id */
+    for (int i = 1; i < n_found; ++i) {
+        const int ci  = cpus[i];
+        const long fi = freqs[i];
+        int j = i - 1;
+        while (j >= 0 && (freqs[j] < fi || (freqs[j] == fi && cpus[j] > ci))) {
+            cpus[j + 1]  = cpus[j];
+            freqs[j + 1] = freqs[j];
+            --j;
+        }
+        cpus[j + 1]  = ci;
+        freqs[j + 1] = fi;
+    }
+
+    /* Include all CPUs in the top frequency tier(s) required for nthreads (within 150 MHz) */
+    const long cut_freq = freqs[nthreads - 1] - 150000L;
+    cpu_set_t new_set;
+    CPU_ZERO(&new_set);
+    int n_sel = 0;
+    for (int i = 0; i < n_found; ++i) {
+        if (freqs[i] >= cut_freq) {
+            CPU_SET(cpus[i], &new_set);
+            ++n_sel;
+        }
+    }
+    if (n_sel >= nthreads && n_sel < n_avail) {
+        (void)sched_setaffinity(0, sizeof(new_set), &new_set);
+    }
+#else
+    (void)nthreads;
+#endif
+}
+
+
