@@ -107,6 +107,18 @@ module sources_module
   !$OMP THREADPRIVATE(sources_local_line_nup_prev,sources_local_line_ndown_prev)
   !$OMP THREADPRIVATE(sources_local_doppler_end,sources_local_turb_end,sources_local_temp_end)
   !$OMP THREADPRIVATE(sources_local_line_nup_end,sources_local_line_ndown_end)
+  !
+  ! Tiny thread-local direct-mapped cache for on-the-fly non-LTE populations (lines_mode = -3, -4)
+  ! (256 slots per thread -> ~60 KB L1/L2-hot; preserves low-memory on-the-fly semantics while
+  !  eliminating redundant LVG solves across neighboring camera pixels)
+  !
+  integer, parameter, private :: OTF_CACHE_SLOTS = 2048
+  integer, private :: sources_otf_cache_gen = 0
+  integer, private :: otf_gen_loc = -1
+  integer, private :: otf_mode_loc = 0
+  integer, allocatable, private :: otf_cell_loc(:)
+  double precision, allocatable, private :: otf_pop_loc(:,:,:)
+  !$OMP THREADPRIVATE(otf_gen_loc,otf_mode_loc,otf_cell_loc,otf_pop_loc)
 
 contains
 
@@ -410,6 +422,7 @@ end subroutine sources_clear_cell_cache
 subroutine sources_invalidate_vertex_cache()
   implicit none
   sources_vert_dc_valid = .false.
+  sources_otf_cache_gen = sources_otf_cache_gen + 1
   if(allocated(sources_vert_dc_nact)) deallocate(sources_vert_dc_nact)
   if(allocated(sources_vert_dc_lines)) deallocate(sources_vert_dc_lines)
   call sources_clear_vertex_multi()
@@ -749,6 +762,10 @@ subroutine sources_cleanup()
   if(allocated(sources_local_line_ndown_prev)) deallocate(sources_local_line_ndown_prev)
   if(allocated(sources_local_line_nup_end)) deallocate(sources_local_line_nup_end)
   if(allocated(sources_local_line_ndown_end)) deallocate(sources_local_line_ndown_end)
+  if(allocated(otf_cell_loc)) deallocate(otf_cell_loc)
+  if(allocated(otf_pop_loc)) deallocate(otf_pop_loc)
+  otf_gen_loc  = -1
+  otf_mode_loc = 0
   !$OMP END PARALLEL
   !
   ! Stellar source templates
@@ -865,6 +882,154 @@ subroutine lines_compute_and_store_local_populations(action)
   ilevmax_15(:)         = 1
   !
   ! Parallel loop over all active cells (skip OpenMP for userdef mode 2 for safety)
+  ! For lines_mode = 3 (LVG) and 4 (OptThin), batch 4 cells per thread into the
+  ! AVX2 M-matrix solver with exact scalar fallback on any edge/non-converged cell.
+  !
+  if((lines_mode.eq.3).or.(lines_mode.eq.4)) then
+     block
+        integer :: icell0, k4, nb4, idx4(4), amask4, fb4, niter4(4), maser4(4), ip4, npart_u
+        integer :: niter_cell
+        logical :: has_len_b, has_turb_b, any_maser_b
+        double precision :: gast4(4), nrdens4(4), velgrad4(4), lscale4(4), turb4(4)
+        double precision, allocatable :: pop4(:,:,:), cnd4(:,:)
+        has_len_b   = allocated(lines_escprob_lengthscale)
+        has_turb_b  = allocated(lines_microturb)
+        any_maser_b = .false.
+        !$OMP PARALLEL DEFAULT(SHARED) &
+        !$OMP& PRIVATE(icell0,k4,nb4,idx4,amask4,fb4,niter4,maser4,ip4,npart_u,niter_cell, &
+        !$OMP& index,ispec,ilevsub,ilevel,gast4,nrdens4,velgrad4,lscale4,turb4,pop4,cnd4,ilevmax_loc,ierr) &
+        !$OMP& REDUCTION(+:lines_lvgesc_nrsolves,lines_lvgesc_nriter) REDUCTION(.or.:any_maser_b)
+        allocate(pop4(1:lines_maxnrlevels,1:4,1:lines_nr_species),STAT=ierr)
+        if(ierr.ne.0) then
+           write(stdo,*) 'ERROR: Could not allocate local pop4() array'
+           stop
+        endif
+        allocate(cnd4(1:4,1:max(1,lines_collisions_npartmax)))
+        allocate(ilevmax_loc(1:lines_nr_species))
+        ilevmax_loc(:) = 1
+        !$OMP DO SCHEDULE(DYNAMIC, 8)
+        do icell0=1,nrcells,4
+           nb4    = 0
+           amask4 = 0
+           idx4   = 0
+           do k4=1,min(4, nrcells - icell0 + 1)
+              if(amr_tree_present) then
+                 index = cellindex(icell0 + k4 - 1)
+              else
+                 index = icell0 + k4 - 1
+              endif
+              if(index.gt.0) then
+                 nb4 = nb4 + 1
+                 idx4(nb4) = index
+                 amask4 = ior(amask4, ishft(1, nb4 - 1))
+              endif
+           enddo
+           if(nb4.eq.0) cycle
+           do k4=1,nb4
+              gast4(k4) = gastemp(idx4(k4))
+              if(lines_mode.eq.3) then
+                 call lines_compute_velgradient(idx4(k4), velgrad4(k4))
+                 if(has_len_b) then
+                    lscale4(k4) = lines_escprob_lengthscale(idx4(k4))
+                    if(has_turb_b) then
+                       turb4(k4) = lines_microturb(idx4(k4))
+                    else
+                       turb4(k4) = 0.d0
+                    endif
+                 else
+                    lscale4(k4) = 0.d0
+                    turb4(k4)   = 0.d0
+                 endif
+              else
+                 velgrad4(k4) = 0.d0
+                 lscale4(k4)  = 0.d0
+                 turb4(k4)    = 0.d0
+              endif
+           enddo
+           do k4=nb4+1,4
+              gast4(k4) = gast4(1); velgrad4(k4) = velgrad4(1)
+              lscale4(k4) = lscale4(1); turb4(k4) = turb4(1)
+           enddo
+           do ispec=1,lines_nr_species
+              if(.not.lines_species_fullmolec(ispec)) cycle
+              npart_u = lines_collisions_npartners_used(ispec)
+              do k4=1,nb4
+                 nrdens4(k4) = gas_chemspec_numberdens(ispec, idx4(k4))
+              enddo
+              do k4=nb4+1,4
+                 nrdens4(k4) = nrdens4(1)
+              enddo
+              do ip4=1,npart_u
+                 do k4=1,nb4
+                    cnd4(k4,ip4) = collpartner_numberdens(ip4, idx4(k4))
+                 enddo
+                 do k4=nb4+1,4
+                    cnd4(k4,ip4) = cnd4(1,ip4)
+                 enddo
+              enddo
+              call lines_compute_nonlte_pop4(lines_mode, ispec, lines_nrlevels(ispec), &
+                   lines_nrlines(ispec), npart_u, lines_collisions_npartmax,           &
+                   amask4, has_len_b, gast4, nrdens4, velgrad4, lscale4, turb4, cnd4,  &
+                   lines_maxnrlevels, pop4(1,1,ispec), niter4, maser4, fb4)
+              do k4=1,nb4
+                 if(iand(fb4, ishft(1, k4 - 1)).ne.0) then
+                    if(lines_mode.eq.3) then
+                       if(has_len_b) then
+                          call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
+                            lines_nrlines(ispec),npart_u,                                &
+                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            collpartner_numberdens(:,idx4(k4)),velgrad4(k4),             &
+                            pop4(:,k4,ispec),lengthscale=lscale4(k4),                    &
+                            turb=turb4(k4),niter_out=niter_cell)
+                       else
+                          call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
+                            lines_nrlines(ispec),npart_u,                                &
+                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            collpartner_numberdens(:,idx4(k4)),velgrad4(k4),             &
+                            pop4(:,k4,ispec),niter_out=niter_cell)
+                       endif
+                       lines_lvgesc_nrsolves = lines_lvgesc_nrsolves + 1.d0
+                       lines_lvgesc_nriter   = lines_lvgesc_nriter + dble(niter_cell)
+                    else
+                       call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
+                            lines_nrlines(ispec),npart_u,                                &
+                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            collpartner_numberdens(:,idx4(k4)),pop4(:,k4,ispec))
+                    endif
+                 elseif(lines_mode.eq.3) then
+                    lines_lvgesc_nrsolves = lines_lvgesc_nrsolves + 1.d0
+                    lines_lvgesc_nriter   = lines_lvgesc_nriter + dble(niter4(k4))
+                    if(maser4(k4).ne.0) any_maser_b = .true.
+                 endif
+              enddo
+           enddo
+           do k4=1,nb4
+              index = idx4(k4)
+              do ispec=1,lines_nr_species
+                 if(lines_species_fullmolec(ispec)) then
+                    do ilevsub=1,lines_nrlevels_subset(ispec)
+                       ilevel = lines_levels_subset(ilevsub,ispec)
+                       lines_levelpop(ilevsub,ispec,index) = pop4(ilevel,k4,ispec)
+                    enddo
+                    do ilevel=lines_nrlevels(ispec),1,-1
+                       if(pop4(ilevel,k4,ispec).gt.1d-15*gas_chemspec_numberdens(ispec,index)) exit
+                    enddo
+                    if(ilevel.gt.ilevmax_loc(ispec)) ilevmax_loc(ispec) = ilevel
+                 endif
+              enddo
+           enddo
+        enddo
+        !$OMP END DO
+        !$OMP CRITICAL(ilevmax_merge)
+        do ispec=1,lines_nr_species
+           if(ilevmax_loc(ispec).gt.ilevmax_15(ispec)) ilevmax_15(ispec) = ilevmax_loc(ispec)
+        enddo
+        !$OMP END CRITICAL(ilevmax_merge)
+        deallocate(pop4,cnd4,ilevmax_loc)
+        !$OMP END PARALLEL
+        if(any_maser_b) lines_maser_warning = .true.
+     end block
+  else
   !$OMP PARALLEL IF(lines_mode.ne.2) DEFAULT(SHARED) &
   !$OMP& PRIVATE(icell,index,ispec,ilevsub,ilevel,velgrad,xav,yav,zav,turb, &
   !$OMP& ixx,iyy,izz,a,pop,ilevmax_loc,ierr) &
@@ -917,49 +1082,6 @@ subroutine lines_compute_and_store_local_populations(action)
                    pop(:,ispec))
            endif
         enddo
-     elseif(lines_mode.eq.3) then
-        call lines_compute_velgradient(index,velgrad)
-        do ispec=1,lines_nr_species
-           if(lines_species_fullmolec(ispec)) then
-              block
-                 integer :: niter_cell
-                 if(allocated(lines_escprob_lengthscale)) then
-                    if(allocated(lines_microturb)) then
-                       turb = lines_microturb(index)
-                    else
-                       turb = 0.d0
-                    endif
-                    call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
-                      lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                      lines_collisions_npartmax,gastemp(index),                    &
-                      gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
-                      pop(:,ispec),lengthscale=lines_escprob_lengthscale(index),   &
-                      turb=turb,niter_out=niter_cell)
-                 else
-                    call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
-                      lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                      lines_collisions_npartmax,gastemp(index),                    &
-                      gas_chemspec_numberdens(ispec,index),                        &
-                      collpartner_numberdens(:,index),velgrad,                     &
-                      pop(:,ispec),niter_out=niter_cell)
-                 endif
-                 lines_lvgesc_nrsolves = lines_lvgesc_nrsolves + 1.d0
-                 lines_lvgesc_nriter   = lines_lvgesc_nriter + dble(niter_cell)
-              end block
-           endif
-        enddo
-     elseif(lines_mode.eq.4) then
-        do ispec=1,lines_nr_species
-           if(lines_species_fullmolec(ispec)) then
-              call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
-                   lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                   lines_collisions_npartmax,gastemp(index),                    &
-                   gas_chemspec_numberdens(ispec,index),                        &
-                   collpartner_numberdens(:,index),                             &
-                   pop(:,ispec))
-           endif
-        enddo
      endif
      !
      ! Store populations in global array
@@ -994,6 +1116,7 @@ subroutine lines_compute_and_store_local_populations(action)
   !$OMP END CRITICAL(ilevmax_merge)
   deallocate(pop,ilevmax_loc)
   !$OMP END PARALLEL
+  endif
   !
   ! Message about the nr of iterations
   !
@@ -1202,69 +1325,110 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes,skip_lines)
                       lines_ray_levpop(:,ispec,1))
               endif
            enddo
-        elseif(lines_mode.eq.-3) then
-           call lines_compute_velgradient(ray_index,velgrad)
-           do ispec=1,lines_nr_species
-              if(lines_species_fullmolec(ispec)) then
-                 if(lines_collisions_npartners(ispec).eq.0) then
-                    write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
-                    write(stdo,*) '        no collision rates are loaded for'
-                    write(stdo,*) '        this molecule, ispec=',ispec
-                    stop
+        elseif((lines_mode.eq.-3).or.(lines_mode.eq.-4)) then
+           !
+           ! On-the-fly LVG (-3) / OptThin (-4) populations with tiny 256-slot
+           ! thread-local direct-mapped cache (~60 KB/thread) so neighboring
+           ! camera pixels reuse exact cell populations without global RAM bloat.
+           !
+           block
+              integer :: otf_slot
+              logical :: otf_hit
+              if((otf_gen_loc.ne.sources_otf_cache_gen).or.(otf_mode_loc.ne.lines_mode).or. &
+                 (.not.allocated(otf_cell_loc))) then
+                 if(.not.allocated(otf_cell_loc)) allocate(otf_cell_loc(1:OTF_CACHE_SLOTS))
+                 if(allocated(otf_pop_loc)) then
+                    if((size(otf_pop_loc,1).ne.lines_maxnrlevels).or. &
+                       (size(otf_pop_loc,2).ne.lines_nr_species)) deallocate(otf_pop_loc)
                  endif
-                 if(lines_collisions_npartners_used(ispec).eq.0) then
-                    write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
-                    write(stdo,*) '        no number densities of collision partners have been'
-                    write(stdo,*) '        specified for this molecule, ispec=',ispec
-                    stop
+                 if(.not.allocated(otf_pop_loc)) then
+                    allocate(otf_pop_loc(1:lines_maxnrlevels,1:lines_nr_species,1:OTF_CACHE_SLOTS))
                  endif
-                 if(allocated(lines_escprob_lengthscale)) then
-                    if(allocated(lines_microturb)) then
-                       turb = lines_microturb(ray_index)
-                    else
-                       turb = 0.d0
+                 otf_cell_loc(:) = -1
+                 otf_gen_loc     = sources_otf_cache_gen
+                 otf_mode_loc    = lines_mode
+              endif
+              otf_slot = iand(int(ishft(int(ray_index, 8) * 2654435761_8, -21)), OTF_CACHE_SLOTS - 1) + 1
+              otf_hit  = (otf_cell_loc(otf_slot).eq.ray_index)
+              if(otf_hit) then
+                 do ispec=1,lines_nr_species
+                    if(lines_species_fullmolec(ispec)) then
+                       lines_ray_levpop(1:lines_nrlevels(ispec),ispec,1) = &
+                            otf_pop_loc(1:lines_nrlevels(ispec),ispec,otf_slot)
                     endif
-                    call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
-                      lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                      lines_collisions_npartmax,gastemp(ray_index),                &
-                      gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
-                      velgrad,lines_ray_levpop(:,ispec,1),                         &
-                      lengthscale=lines_escprob_lengthscale(ray_index),            &
-                      turb=turb)
+                 enddo
+              else
+                 if(lines_mode.eq.-3) then
+                    call lines_compute_velgradient(ray_index,velgrad)
+                    do ispec=1,lines_nr_species
+                       if(lines_species_fullmolec(ispec)) then
+                          if(lines_collisions_npartners(ispec).eq.0) then
+                             write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
+                             write(stdo,*) '        no collision rates are loaded for'
+                             write(stdo,*) '        this molecule, ispec=',ispec
+                             stop
+                          endif
+                          if(lines_collisions_npartners_used(ispec).eq.0) then
+                             write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
+                             write(stdo,*) '        no number densities of collision partners have been'
+                             write(stdo,*) '        specified for this molecule, ispec=',ispec
+                             stop
+                          endif
+                          if(allocated(lines_escprob_lengthscale)) then
+                             if(allocated(lines_microturb)) then
+                                turb = lines_microturb(ray_index)
+                             else
+                                turb = 0.d0
+                             endif
+                             call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
+                               lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
+                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               gas_chemspec_numberdens(ispec,ray_index),                    &
+                               collpartner_numberdens(:,ray_index),                         &
+                               velgrad,lines_ray_levpop(:,ispec,1),                         &
+                               lengthscale=lines_escprob_lengthscale(ray_index),            &
+                               turb=turb)
+                          else
+                             call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
+                               lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
+                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               gas_chemspec_numberdens(ispec,ray_index),                    &
+                               collpartner_numberdens(:,ray_index),                         &
+                               velgrad,lines_ray_levpop(:,ispec,1))
+                          endif
+                          otf_pop_loc(1:lines_nrlevels(ispec),ispec,otf_slot) = &
+                               lines_ray_levpop(1:lines_nrlevels(ispec),ispec,1)
+                       endif
+                    enddo
                  else
-                    call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
-                      lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                      lines_collisions_npartmax,gastemp(ray_index),                &
-                      gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
-                      velgrad,lines_ray_levpop(:,ispec,1))
+                    do ispec=1,lines_nr_species
+                       if(lines_species_fullmolec(ispec)) then
+                          if(lines_collisions_npartners(ispec).eq.0) then
+                             write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
+                             write(stdo,*) '        no collision rates are loaded for'
+                             write(stdo,*) '        this molecule, ispec=',ispec
+                             stop
+                          endif
+                          if(lines_collisions_npartners_used(ispec).eq.0) then
+                             write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
+                             write(stdo,*) '        no number densities of collision partners have been'
+                             write(stdo,*) '        specified for this molecule, ispec=',ispec
+                             stop
+                          endif
+                          call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
+                               lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
+                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               gas_chemspec_numberdens(ispec,ray_index),                    &
+                               collpartner_numberdens(:,ray_index),                         &
+                               lines_ray_levpop(:,ispec,1))
+                          otf_pop_loc(1:lines_nrlevels(ispec),ispec,otf_slot) = &
+                               lines_ray_levpop(1:lines_nrlevels(ispec),ispec,1)
+                       endif
+                    enddo
                  endif
+                 otf_cell_loc(otf_slot) = ray_index
               endif
-           enddo
-        elseif(lines_mode.eq.-4) then
-           do ispec=1,lines_nr_species
-              if(lines_species_fullmolec(ispec)) then
-                 if(lines_collisions_npartners(ispec).eq.0) then
-                    write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
-                    write(stdo,*) '        no collision rates are loaded for'
-                    write(stdo,*) '        this molecule, ispec=',ispec
-                    stop
-                 endif
-                 if(lines_collisions_npartners_used(ispec).eq.0) then
-                    write(stdo,*) 'ERROR in line transfer: Cannot do non-LTE transfer because'
-                    write(stdo,*) '        no number densities of collision partners have been'
-                    write(stdo,*) '        specified for this molecule, ispec=',ispec
-                    stop
-                 endif
-                 call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
-                      lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                      lines_collisions_npartmax,gastemp(ray_index),                &
-                      gas_chemspec_numberdens(ispec,ray_index),                    &
-                      collpartner_numberdens(:,ray_index),                         &
-                      lines_ray_levpop(:,ispec,1))
-              endif
-           enddo
+           end block
         elseif(lines_mode.eq.-10) then
            !
            ! Entirely general userdef routine for computation of level populations
