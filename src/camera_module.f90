@@ -1,4 +1,5 @@
 module camera_module
+  use iso_c_binding, only: c_int, c_double, c_char
   use rtglobal_module
   use amrray_module
   use dust_module
@@ -11,6 +12,231 @@ module camera_module
   use mathroutines_module
   use sources_module
   use constants_module
+
+  interface
+     subroutine radmc_rt2nd_fused2v_avx2( &
+          nf, interp_jnu, half_ds, dtau_max_seg, w1, w2, &
+          vsnu1, vsnu2, vanu1, vanu2, &
+          snu_p, anu_p, jnu_p, snu_c, anu_c, jnu_c, intens) bind(C, name="radmc_rt2nd_fused2v_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nf, interp_jnu
+        real(c_double), value :: half_ds, dtau_max_seg, w1, w2
+        real(c_double), intent(in)    :: vsnu1(*), vsnu2(*), vanu1(*), vanu2(*)
+        real(c_double), intent(in)    :: snu_p(*), anu_p(*), jnu_p(*)
+        real(c_double), intent(out)   :: snu_c(*), anu_c(*), jnu_c(*)
+        real(c_double), intent(inout) :: intens(*)
+     end subroutine radmc_rt2nd_fused2v_avx2
+
+     subroutine radmc_rt2nd_fused4v_avx2( &
+          nf, interp_jnu, half_ds, dtau_max_seg, w1, w2, w3, w4, &
+          vsnu1, vsnu2, vsnu3, vsnu4, vanu1, vanu2, vanu3, vanu4, &
+          snu_p, anu_p, jnu_p, snu_c, anu_c, jnu_c, intens) bind(C, name="radmc_rt2nd_fused4v_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nf, interp_jnu
+        real(c_double), value :: half_ds, dtau_max_seg, w1, w2, w3, w4
+        real(c_double), intent(in)    :: vsnu1(*), vsnu2(*), vsnu3(*), vsnu4(*)
+        real(c_double), intent(in)    :: vanu1(*), vanu2(*), vanu3(*), vanu4(*)
+        real(c_double), intent(in)    :: snu_p(*), anu_p(*), jnu_p(*)
+        real(c_double), intent(out)   :: snu_c(*), anu_c(*), jnu_c(*)
+        real(c_double), intent(inout) :: intens(*)
+     end subroutine radmc_rt2nd_fused4v_avx2
+
+     subroutine radmc_rt1st_cached_avx2( &
+          nf, ds, xp_max, alp, src, intens) bind(C, name="radmc_rt1st_cached_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nf
+        real(c_double), value :: ds, xp_max
+        real(c_double), intent(in)    :: alp(*), src(*)
+        real(c_double), intent(inout) :: intens(*)
+     end subroutine radmc_rt1st_cached_avx2
+
+     integer(c_int) function radmc_cam_trace4_spher2d_avx2( &
+          nx, ny, mirror_eq, active_mask, mode, do_celldxmin, &
+          refine_thresh, refine_crit, rin2, cav_dx, &
+          rsq, th, topq, sph_rc, sph_dumr, sph_tht, sph_thp, alp, src, &
+          rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, dsend, intens, celldxmin, &
+          taustop, xstop, ystop, zstop, ix, iy, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_spher2d_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, mirror_eq, active_mask, mode, do_celldxmin
+        real(c_double), value :: refine_thresh, refine_crit, rin2, cav_dx
+        real(c_double), intent(in)    :: rsq(*), th(*), sph_rc(*), sph_dumr(*), sph_tht(*), sph_thp(*)
+        real(c_double), intent(in)    :: alp(*), src(*), rdx(4), rdy(4), dxy2(4), dz2(4)
+        integer(c_int), intent(in)    :: topq(*)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), rdz(4), dsend(4), intens(*), celldxmin(4)
+        real(c_double), intent(inout) :: taustop(4), xstop(4), ystop(4), zstop(4)
+        integer(c_int), intent(inout) :: ix(4), iy(4), icell(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_spher2d_avx2
+
+     integer(c_int) function radmc_cam_trace4_spher3d_avx2( &
+          nx, ny, nz, mirror_eq, cyclic_phi, active_mask, mode, do_celldxmin, &
+          refine_thresh, refine_crit, rin2, cav_dx, &
+          rsq, th, ph, topq, sph_rc, sph_dumr, sph_tht, sph_thp, alp, src, &
+          rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, dsend, intens, celldxmin, &
+          taustop, xstop, ystop, zstop, ix, iy, iz, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_spher3d_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, nz, mirror_eq, cyclic_phi, active_mask, mode, do_celldxmin
+        real(c_double), value :: refine_thresh, refine_crit, rin2, cav_dx
+        real(c_double), intent(in)    :: rsq(*), th(*), ph(*), sph_rc(*), sph_dumr(*), sph_tht(*), sph_thp(*)
+        real(c_double), intent(in)    :: alp(*), src(*), rdx(4), rdy(4), dxy2(4), dz2(4)
+        integer(c_int), intent(in)    :: topq(*)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), rdz(4), dsend(4), intens(*), celldxmin(4)
+        real(c_double), intent(inout) :: taustop(4), xstop(4), ystop(4), zstop(4)
+        integer(c_int), intent(inout) :: ix(4), iy(4), iz(4), icell(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_spher3d_avx2
+
+     integer(c_int) function radmc_cam_trace4_2nd_spher2d_avx2( &
+          nx, ny, mirror_eq, active_mask, interp_jnu, do_celldxmin, &
+          maxda_val, refine_thresh, refine_crit, rin2, cav_dx, &
+          rsq, th, topq, xi_x, invdxi_x, xi_y, invdxi_y, &
+          sph_rc, sph_dumr, sph_tht, sph_thp, vanu, vsnu, &
+          rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, dsend, intens, &
+          anu_p, snu_p, jnu_p, celldxmin, ix, iy, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_2nd_spher2d_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, mirror_eq, active_mask, interp_jnu, do_celldxmin
+        real(c_double), value :: maxda_val, refine_thresh, refine_crit, rin2, cav_dx
+        real(c_double), intent(in)    :: rsq(*), th(*), xi_x(*), invdxi_x(*), xi_y(*), invdxi_y(*)
+        real(c_double), intent(in)    :: sph_rc(*), sph_dumr(*), sph_tht(*), sph_thp(*), vanu(*), vsnu(*)
+        real(c_double), intent(in)    :: rdx(4), rdy(4), dxy2(4), dz2(4)
+        integer(c_int), intent(in)    :: topq(*)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), rdz(4), dsend(4), intens(4)
+        real(c_double), intent(inout) :: anu_p(4), snu_p(4), jnu_p(4), celldxmin(4)
+        integer(c_int), intent(inout) :: ix(4), iy(4), icell(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_2nd_spher2d_avx2
+
+     integer(c_int) function radmc_cam_trace4_cart_reg_avx2( &
+          nx, ny, nz, active_mask, mode, &
+          xgrid, ygrid, zgrid, alp, src, &
+          rx, ry, rz, rdx, rdy, rdz, invdx, invdy, invdz, dsend, intens, &
+          taustop, xstop, ystop, zstop, ix, iy, iz, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_cart_reg_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, nz, active_mask, mode
+        real(c_double), intent(in)    :: xgrid(*), ygrid(*), zgrid(*), alp(*), src(*)
+        real(c_double), intent(in)    :: rdx(4), rdy(4), rdz(4), invdx(4), invdy(4), invdz(4)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), dsend(4), intens(*)
+        real(c_double), intent(inout) :: taustop(4), xstop(4), ystop(4), zstop(4)
+        integer(c_int), intent(inout) :: ix(4), iy(4), iz(4), icell(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_cart_reg_avx2
+
+     integer(c_int) function radmc_cam_trace4_cart_amr_avx2( &
+          xdim, ydim, zdim, active_mask, mode, do_celldxmin, abort_level, &
+          leaf_bounds, leaf_info, node_xc, node_child, alp, src, &
+          rx, ry, rz, rdx, rdy, rdz, invdx, invdy, invdz, dsend, intens, deepest_lvl, &
+          taustop, xstop, ystop, zstop, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_cart_amr_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: xdim, ydim, zdim, active_mask, mode, do_celldxmin, abort_level
+        real(c_double), intent(in)    :: leaf_bounds(*), node_xc(*), alp(*), src(*)
+        integer(c_int), intent(in)    :: leaf_info(*), node_child(*)
+        real(c_double), intent(in)    :: rdx(4), rdy(4), rdz(4), invdx(4), invdy(4), invdz(4)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), dsend(4), intens(*)
+        integer(c_int), intent(inout) :: deepest_lvl(4), icell(4)
+        real(c_double), intent(inout) :: taustop(4), xstop(4), ystop(4), zstop(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_cart_amr_avx2
+
+     integer(c_int) function radmc_cam_trace4_2nd_cart_amr_avx2( &
+          xdim, ydim, zdim, active_mask, interp_jnu, do_celldxmin, abort_level, &
+          leaf_bounds, leaf_info, node_xc, node_child, cell_corners, vanu, vsnu, &
+          rx, ry, rz, rdx, rdy, rdz, invdx, invdy, invdz, dsend, intens, &
+          anu_p, snu_p, jnu_p, deepest_lvl, icell, status_out) &
+          bind(C, name="radmc_cam_trace4_2nd_cart_amr_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: xdim, ydim, zdim, active_mask, interp_jnu, do_celldxmin, abort_level
+        real(c_double), intent(in)    :: leaf_bounds(*), node_xc(*), vanu(*), vsnu(*)
+        integer(c_int), intent(in)    :: leaf_info(*), node_child(*), cell_corners(*)
+        real(c_double), intent(in)    :: rdx(4), rdy(4), rdz(4), invdx(4), invdy(4), invdz(4)
+        real(c_double), intent(inout) :: rx(4), ry(4), rz(4), dsend(4), intens(4)
+        real(c_double), intent(inout) :: anu_p(4), snu_p(4), jnu_p(4)
+        integer(c_int), intent(inout) :: deepest_lvl(4), icell(4)
+        integer(c_int), intent(out)   :: status_out(4)
+     end function radmc_cam_trace4_2nd_cart_amr_avx2
+
+     integer(c_int) function radmc_cam_ray_1st_mlam_spher2d_avx2( &
+          nx, ny, nf, mirror_eq, do_celldxmin, &
+          refine_thresh, refine_crit, rin2, cav_dx, &
+          rsq, th, topq, sph_rc, sph_dumr, sph_tht, sph_thp, &
+          alp, alpmax, src, &
+          rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, dsend, celldxmin, &
+          ix, iy, icell, intens) &
+          bind(C, name="radmc_cam_ray_1st_mlam_spher2d_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, nf, mirror_eq, do_celldxmin
+        real(c_double), value :: refine_thresh, refine_crit, rin2, cav_dx
+        real(c_double), value :: rdx, rdy, dxy2, dz2
+        real(c_double), intent(in)    :: rsq(*), th(*), sph_rc(*), sph_dumr(*), sph_tht(*), sph_thp(*)
+        real(c_double), intent(in)    :: alp(*), alpmax(*), src(*)
+        integer(c_int), intent(in)    :: topq(*)
+        real(c_double), intent(inout) :: rx, ry, rz, rdz, dsend, celldxmin, intens(*)
+        integer(c_int), intent(inout) :: ix, iy, icell
+     end function radmc_cam_ray_1st_mlam_spher2d_avx2
+
+     integer(c_int) function radmc_cam_ray_2nd_mlam_spher2d_avx2( &
+          nx, ny, nf, mirror_eq, interp_jnu, do_celldxmin, no_jnu_when_alp0, &
+          maxda_val, refine_thresh, refine_crit, rin2, cav_dx, &
+          rsq, th, topq, xi_x, invdxi_x, xi_y, invdxi_y, &
+          sph_rc, sph_dumr, sph_tht, sph_thp, &
+          vanu, vsnu, vanumax, &
+          rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, dsend, celldxmin, &
+          anu_prev, snu_prev, jnu_prev, amax_prev, &
+          ix, iy, icell, intens) &
+          bind(C, name="radmc_cam_ray_2nd_mlam_spher2d_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nx, ny, nf, mirror_eq, interp_jnu, do_celldxmin, no_jnu_when_alp0
+        real(c_double), value :: maxda_val, refine_thresh, refine_crit, rin2, cav_dx
+        real(c_double), value :: rdx, rdy, dxy2, dz2
+        real(c_double), intent(in)    :: rsq(*), th(*), xi_x(*), invdxi_x(*), xi_y(*), invdxi_y(*)
+        real(c_double), intent(in)    :: sph_rc(*), sph_dumr(*), sph_tht(*), sph_thp(*)
+        real(c_double), intent(in)    :: vanu(*), vsnu(*), vanumax(*)
+        integer(c_int), intent(in)    :: topq(*)
+        real(c_double), intent(inout) :: rx, ry, rz, rdz, dsend, celldxmin, amax_prev
+        real(c_double), intent(inout) :: anu_prev(*), snu_prev(*), jnu_prev(*), intens(*)
+        integer(c_int), intent(inout) :: ix, iy, icell
+     end function radmc_cam_ray_2nd_mlam_spher2d_avx2
+
+     subroutine radmc_rt2nd_doppcatch_nojump_avx2( &
+          nf, half_ds, anu_p, anu_c, jnu_p, jnu_c, &
+          ln_anu_p, ln_anu_c, ln_jnu_p, ln_jnu_c, intens) &
+          bind(C, name="radmc_rt2nd_doppcatch_nojump_avx2")
+        import :: c_int, c_double
+        integer(c_int), value :: nf
+        real(c_double), value :: half_ds
+        real(c_double), intent(in)    :: anu_p(*), anu_c(*), jnu_p(*), jnu_c(*)
+        real(c_double), intent(in)    :: ln_anu_p(*), ln_anu_c(*), ln_jnu_p(*), ln_jnu_c(*)
+        real(c_double), intent(inout) :: intens(*)
+     end subroutine radmc_rt2nd_doppcatch_nojump_avx2
+
+     subroutine radmc_fmt_e21_14_row(nx, donoclip, vals, out) &
+          bind(C, name="radmc_fmt_e21_14_row")
+        import :: c_int, c_double, c_char
+        integer(c_int), value :: nx, donoclip
+        real(c_double), intent(in) :: vals(*)
+        character(kind=c_char), intent(out) :: out(*)
+     end subroutine radmc_fmt_e21_14_row
+
+     subroutine radmc_fmt_e21_14_stokes_row(nx, donoclip, vI, vQ, vU, vV, out) &
+          bind(C, name="radmc_fmt_e21_14_stokes_row")
+        import :: c_int, c_double, c_char
+        integer(c_int), value :: nx, donoclip
+        real(c_double), intent(in) :: vI(*), vQ(*), vU(*), vV(*)
+        character(kind=c_char), intent(out) :: out(*)
+     end subroutine radmc_fmt_e21_14_stokes_row
+
+     subroutine radmc_fmt_e13_6_t3d_row(nx, vx, vy, vz, out) &
+          bind(C, name="radmc_fmt_e13_6_t3d_row")
+        import :: c_int, c_double, c_char
+        integer(c_int), value :: nx
+        real(c_double), intent(in) :: vx(*), vy(*), vz(*)
+        character(kind=c_char), intent(out) :: out(*)
+     end subroutine radmc_fmt_e13_6_t3d_row
+  end interface
   !
   ! This module computes images using ray-tracing. There are two modes of
   ! viewing: one with the observer at infinity (good for most astrophysical
@@ -98,6 +324,11 @@ module camera_module
   double precision, allocatable :: camera_taustop(:)
   double precision, allocatable :: camera_xstop(:),camera_ystop(:),camera_zstop(:)
   double precision, allocatable :: camera_dstop(:)
+  !$OMP THREADPRIVATE(camera_taustop,camera_xstop,camera_ystop,camera_zstop,camera_dstop)
+  double precision, allocatable, private :: anu_m(:,:), snu_m(:,:,:), jnu_m(:,:,:)
+  double precision, allocatable, private :: ln_anu_m(:,:), ln_jnu_m(:,:)
+  integer, allocatable, private :: nsteps_m(:)
+  !$OMP THREADPRIVATE(anu_m,snu_m,jnu_m,ln_anu_m,ln_jnu_m,nsteps_m)
   double precision, allocatable :: camera_tausurface_x(:,:,:)
   double precision, allocatable :: camera_tausurface_y(:,:,:)
   double precision, allocatable :: camera_tausurface_z(:,:,:)
@@ -297,6 +528,48 @@ module camera_module
   ! (azimuthal) angle of the ray between two cellwall crossings.
   !
   double precision :: camera_maxdphi = 0.d0
+  !
+  ! Precomputed image-constant ray geometry for observer-at-infinity fast path
+  !
+  logical :: cam_ray_precomp_valid = .false.
+  double precision :: cam_ray_shift = 0.d0
+  double precision :: cam_ray_orig(1:3) = 0.d0
+  double precision :: cam_ray_ux(1:3) = 0.d0
+  double precision :: cam_ray_uy(1:3) = 0.d0
+  double precision :: cam_ray_dir0(1:3) = 0.d0
+  double precision :: cam_ray_svec0(1:3) = 0.d0
+  !
+  ! Precomputed 2D spherical celldxmin tables for 4-ray AVX2 camera fast path
+  !
+  double precision, allocatable :: cam_sph_rc(:), cam_sph_dumr(:)
+  double precision, allocatable :: cam_sph_tht(:), cam_sph_thp(:)
+  integer(c_int), allocatable :: cam_sph_topq(:)
+  !
+  ! Fast lock-free scientific formatter tables for ASCII image/tausurface output
+  !
+  character(len=2), parameter :: cam_dig2(0:99) = [ &
+     '00','01','02','03','04','05','06','07','08','09', &
+     '10','11','12','13','14','15','16','17','18','19', &
+     '20','21','22','23','24','25','26','27','28','29', &
+     '30','31','32','33','34','35','36','37','38','39', &
+     '40','41','42','43','44','45','46','47','48','49', &
+     '50','51','52','53','54','55','56','57','58','59', &
+     '60','61','62','63','64','65','66','67','68','69', &
+     '70','71','72','73','74','75','76','77','78','79', &
+     '80','81','82','83','84','85','86','87','88','89', &
+     '90','91','92','93','94','95','96','97','98','99' ]
+  double precision :: cam_pow10_tab(-105:105)
+  logical :: cam_pow10_init = .false.
+  !
+  ! Breadth-first parallel sub-pixel refinement level storage
+  !
+  type :: cam_ref_level_t
+     integer :: n = 0
+     integer, allocatable :: parent(:)
+     double precision, allocatable :: px(:), py(:)
+     double precision, allocatable :: val(:,:,:)
+     logical, allocatable :: split(:)
+  end type cam_ref_level_t
   !
 contains
 
@@ -571,16 +844,805 @@ subroutine camera_partial_cleanup()
   if(allocated(camera_circ_image_iquv)) deallocate(camera_circ_image_iquv)
   if(allocated(camera_spectrum_iquv)) deallocate(camera_spectrum_iquv)
   if(allocated(camera_intensity_iquv)) deallocate(camera_intensity_iquv)
+  !$OMP PARALLEL
   if(allocated(camera_xstop)) deallocate(camera_xstop)
   if(allocated(camera_ystop)) deallocate(camera_ystop)
   if(allocated(camera_zstop)) deallocate(camera_zstop)
   if(allocated(camera_dstop)) deallocate(camera_dstop)
   if(allocated(camera_taustop)) deallocate(camera_taustop)
+  if(allocated(anu_m)) deallocate(anu_m)
+  if(allocated(snu_m)) deallocate(snu_m)
+  if(allocated(jnu_m)) deallocate(jnu_m)
+  if(allocated(ln_anu_m)) deallocate(ln_anu_m)
+  if(allocated(ln_jnu_m)) deallocate(ln_jnu_m)
+  if(allocated(nsteps_m)) deallocate(nsteps_m)
+  !$OMP END PARALLEL
   if(allocated(camera_tausurface_x)) deallocate(camera_tausurface_x)
   if(allocated(camera_tausurface_y)) deallocate(camera_tausurface_y)
   if(allocated(camera_tausurface_z)) deallocate(camera_tausurface_z)
 end subroutine camera_partial_cleanup
 
+
+!-------------------------------------------------------------------------
+!        PRECOMPUTE IMAGE-CONSTANT RAY BASIS FOR FAST CAMERA_SET_RAY
+!-------------------------------------------------------------------------
+subroutine camera_prep_ray_constants()
+  implicit none
+  double precision :: shift,xbk,ybk,zbk,x,y,z,dt_s,thc_s,dumm_s
+  integer :: i_s,j_s
+  cam_ray_precomp_valid = .false.
+  !
+  ! Precompute 2D spherical celldxmin tables for 4-ray AVX2 fast path
+  !
+  if(allocated(cam_sph_rc))   deallocate(cam_sph_rc)
+  if(allocated(cam_sph_dumr)) deallocate(cam_sph_dumr)
+  if(allocated(cam_sph_tht))  deallocate(cam_sph_tht)
+  if(allocated(cam_sph_thp))  deallocate(cam_sph_thp)
+  if(allocated(cam_sph_topq)) deallocate(cam_sph_topq)
+  if((igrid_type.lt.100).and.(igrid_coord.ge.100).and.(igrid_coord.lt.200).and. &
+     (.not.amr_tree_present).and.(amr_ydim.ne.0).and.                          &
+     allocated(amrray_finegrid_topquad)) then
+     allocate(cam_sph_rc(1:amr_grid_nx), cam_sph_dumr(1:amr_grid_nx))
+     allocate(cam_sph_tht(1:amr_grid_ny), cam_sph_thp(1:amr_grid_ny))
+     allocate(cam_sph_topq(1:amr_grid_ny))
+     do i_s=1,amr_grid_nx
+        cam_sph_rc(i_s)   = amr_finegrid_xc(i_s,1,0)
+        cam_sph_dumr(i_s) = max(amr_finegrid_xi(i_s+1,1,0) - amr_finegrid_xi(i_s,1,0), &
+                                cam_sph_rc(i_s) * camera_min_drr)
+     enddo
+     do j_s=1,amr_grid_ny
+        dt_s = amr_finegrid_xi(j_s+1,2,0) - amr_finegrid_xi(j_s,2,0)
+        cam_sph_tht(j_s)  = max(min(dt_s, camera_max_dangle), camera_min_dangle)
+        cam_sph_topq(j_s) = merge(1_c_int, 0_c_int, amrray_finegrid_topquad(j_s,0))
+        thc_s = amr_finegrid_xc(j_s,2,0)
+        if(thc_s.lt.1.d0) then
+           dumm_s = thc_s
+        elseif(pi-thc_s.lt.1.d0) then
+           dumm_s = pi - thc_s
+        else
+           dumm_s = 1.d0
+        endif
+        cam_sph_thp(j_s) = max(min(dumm_s * abs(dt_s), camera_max_dangle), camera_min_dangle)
+     enddo
+  endif
+  if(camera_localobserver) return
+  !
+  shift = sqrt( camera_pointing_position(1)**2 + &
+                camera_pointing_position(2)**2 + &
+                camera_pointing_position(3)**2 )
+  if(star_maxexterndist.gt.0.d0) then
+     shift = shift + 2*star_maxexterndist
+  endif
+  if(igrid_type.lt.100) then
+     if(igrid_coord.lt.100) then
+        if(igrid_coord.eq.10) then
+           if(camera_observer_cos_theta.eq.0.d0) then
+              write(stdo,*) 'ERROR: In plane-parallel grid you cannot choose'
+              write(stdo,*) '       cos(theta)=0 for the camera.'
+              stop
+           endif
+           shift = shift + sqrt(3.d0)*max(abs(amr_grid_xi(1,3)),&
+                            abs(amr_grid_xi(amr_grid_nz+1,3)))/ &
+                            abs(camera_observer_cos_theta)
+        elseif(igrid_coord.eq.20) then
+           if(camera_observer_cos_theta.eq.0.d0) then
+              write(stdo,*) 'ERROR: In pencil-parallel grid you cannot choose'
+              write(stdo,*) '       cos(theta)=0 for the camera.'
+              stop
+           endif
+           shift = shift + sqrt(3.d0)*max(abs(amr_grid_xi(1,2)),&
+                            abs(amr_grid_xi(amr_grid_ny+1,2)),  &
+                            abs(amr_grid_xi(1,3)),              &
+                            abs(amr_grid_xi(amr_grid_nz+1,3)))/ &
+                            abs(camera_observer_cos_theta)
+        else
+           shift = shift + sqrt(3.d0)*max(abs(amr_grid_xi(1,1)),&
+                                       abs(amr_grid_xi(amr_grid_nx+1,1)),&
+                                       abs(amr_grid_xi(1,2)),&
+                                       abs(amr_grid_xi(amr_grid_ny+1,2)),&
+                                       abs(amr_grid_xi(1,3)),&
+                                       abs(amr_grid_xi(amr_grid_nz+1,3)))
+        endif
+     elseif(igrid_coord.lt.200) then
+        shift = shift + amr_grid_xi(amr_grid_nx+1,1)
+     else
+        stop 612
+     endif
+  else
+     write(stdo,*) 'ERROR in camera module: non-regular grids not yet ready'
+     stop
+  endif
+  cam_ray_shift = shift * 3.d0
+  !
+  ! Direction vector: rotate (0,0,1)
+  !
+  x = 0.d0; y = 0.d0; z = 1.d0
+  ybk = y; zbk = z
+  y = camera_observer_cos_theta * ybk - camera_observer_sin_theta * zbk
+  z = camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+  xbk = x; ybk = y
+  x = camera_observer_cos_phi * xbk + camera_observer_sin_phi * ybk
+  y =-camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+  if(abs(x**2+y**2+z**2-1.d0).gt.1d-6) then
+     write(stdo,*) 'ERROR in camera module: direction vector not OK.'
+     write(stdo,*) x,y,z
+     stop
+  endif
+  cam_ray_dir0(1) = x; cam_ray_dir0(2) = y; cam_ray_dir0(3) = z
+  !
+  ! Image x-basis vector: rotate (1,0,0)
+  !
+  x = camera_pointing_cos_posang
+  y =-camera_pointing_sin_posang
+  z = 0.d0
+  ybk = y; zbk = z
+  y = camera_observer_cos_theta * ybk - camera_observer_sin_theta * zbk
+  z = camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+  xbk = x; ybk = y
+  x = camera_observer_cos_phi * xbk + camera_observer_sin_phi * ybk
+  y =-camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+  cam_ray_ux(1) = x; cam_ray_ux(2) = y; cam_ray_ux(3) = z
+  !
+  ! Image y-basis vector (= S-vector): rotate (0,1,0)
+  !
+  x = camera_pointing_sin_posang
+  y = camera_pointing_cos_posang
+  z = 0.d0
+  ybk = y; zbk = z
+  y = camera_observer_cos_theta * ybk - camera_observer_sin_theta * zbk
+  z = camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+  xbk = x; ybk = y
+  x = camera_observer_cos_phi * xbk + camera_observer_sin_phi * ybk
+  y =-camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+  if(abs(x**2+y**2+z**2-1.d0).gt.1d-6) then
+     write(stdo,*) 'ERROR in camera module: S-vector not OK.'
+     write(stdo,*) x,y,z
+     stop
+  endif
+  cam_ray_uy(1) = x; cam_ray_uy(2) = y; cam_ray_uy(3) = z
+  cam_ray_svec0(1) = x; cam_ray_svec0(2) = y; cam_ray_svec0(3) = z
+  !
+  ! Shifted ray origin for (px=0, py=0)
+  !
+  cam_ray_orig(1) = camera_pointing_position(1) - cam_ray_shift * cam_ray_dir0(1)
+  cam_ray_orig(2) = camera_pointing_position(2) - cam_ray_shift * cam_ray_dir0(2)
+  cam_ray_orig(3) = camera_pointing_position(3) - cam_ray_shift * cam_ray_dir0(3)
+  cam_ray_precomp_valid = .true.
+end subroutine camera_prep_ray_constants
+
+
+!-------------------------------------------------------------------------
+!   4-RAY AVX2 CACHED SINGLE-WAVELENGTH PIXEL-PACKET RAY-TRACER
+!   Traces 4 neighboring rays simultaneously (2D spherical, regular 3D
+!   Cartesian, or flat 3D Cartesian AMR) for 1st-order RT or tausurf.
+!-------------------------------------------------------------------------
+subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_dx, sub_thresh, &
+                                     abort_level, init_val, lane_mask_in, taustop4,             &
+                                     val4_st, cdx4, xstop4, ystop4, zstop4, dstop4)
+  implicit none
+  integer, intent(in) :: cam4_mode, nst_in, rt_mode, abort_level, lane_mask_in
+  logical, intent(in) :: need_dx
+  double precision, intent(in)    :: px4(4), py4(4), sub_thresh, init_val
+  double precision, intent(inout) :: taustop4(4)
+  double precision, intent(out)   :: val4_st(4,4), cdx4(4), xstop4(4), ystop4(4), zstop4(4), dstop4(4)
+  !
+  real(c_double) :: rx4(4), ry4(4), rz4(4), rdx4(4), rdy4(4), rdz4(4)
+  real(c_double) :: dxy2_4(4), dz2_4(4), invdx4(4), invdy4(4), invdz4(4)
+  real(c_double) :: dsend4(4), v1_4(4), anu_p4(4), snu_p4(4), jnu_p4(4), dummy_d(1)
+  integer(c_int) :: ix4(4), iy4(4), iz4(4), icell4(4), deep_lvl(4), status_out(4)
+  integer(c_int) :: active_mask, ev_mask, mirror_i, cyclic_i, do_cdx_i, ijnu_i, c_mode, dummy_i(1)
+  integer :: k, bit_k, ixx, iyy, izz, idx_n, lev_n, ic_old
+  double precision :: r_l, th_l, ph_l, ds_v, proj_l, az_l, dumt_l, dump_l, maxda_v
+  double precision :: dotp_l, bx_l, by_l, bz_l, rin2, cav_dx, dx_base_l
+  double precision :: xp, ex_v, ex1_v, dtau1, dummy2, epstau, px_old, py_old, pz_old
+  double precision :: xbk, ybk, zbk, spy, spz, snu_v(4), anu_v, ac_s, sc_s, jc_s
+  double precision :: half_ds_s, tmax_s, e0_s, e1_s, ax_s, bx_s, qdr_s
+  logical :: arr_v, is_sph_m
+  type(amr_branch), pointer :: a_ptr
+  !
+  val4_st(1,1:4)   = init_val
+  val4_st(2:4,1:4) = 0.d0
+  v1_4(1:4)        = init_val
+  anu_p4(1:4)      = 0.d0
+  snu_p4(1:4)      = 0.d0
+  jnu_p4(1:4)      = 0.d0
+  cdx4(1:4)     = 1.d99
+  xstop4(1:4)   = -1.d91
+  ystop4(1:4)   = -1.d91
+  zstop4(1:4)   = -1.d91
+  dstop4(1:4)   = -1.d91
+  deep_lvl(1:4) = 0_c_int
+  ix4(1:4)      = 1_c_int
+  iy4(1:4)      = 1_c_int
+  iz4(1:4)      = 1_c_int
+  icell4(1:4)   = 0_c_int
+  rx4(1:4)      = 0.d0; ry4(1:4) = 0.d0; rz4(1:4) = 0.d0
+  rdx4(1:4)     = 0.d0; rdy4(1:4) = 0.d0; rdz4(1:4) = 1.d0
+  dxy2_4(1:4)   = 0.d0; dz2_4(1:4) = 1.d0
+  invdx4(1:4)   = 0.d0; invdy4(1:4) = 0.d0; invdz4(1:4) = 1.d0
+  dsend4(1:4)   = 1.d99
+  dummy_d(1)    = 0.d0
+  dummy_i(1)    = 0_c_int
+  active_mask   = 0_c_int
+  rin2          = 0.d0
+  cav_dx        = 1.d99
+  dx_base_l     = 0.d0
+  is_sph_m      = (cam4_mode.eq.1) .or. (cam4_mode.eq.4) .or. (cam4_mode.eq.11)
+  if(is_sph_m) then
+     rin2   = amr_grid_xi(1,1)**2
+     cav_dx = camera_spher_cavity_relres * amr_grid_xi(1,1)
+  else
+     dx_base_l = amr_grid_xi(2,1) - amr_grid_xi(1,1)
+  endif
+  !
+  ! Initialize each requested lane and advance through initial vacuum into grid
+  !
+  do k=1,4
+     bit_k = ishft(1, k-1)
+     if(iand(lane_mask_in, bit_k).eq.0) cycle
+     call camera_set_ray(px4(k), py4(k), rx4(k), ry4(k), rz4(k), &
+                         rdx4(k), rdy4(k), rdz4(k), dsend4(k))
+     if(amrray_mirror_equator) then
+        if(rz4(k).eq.0.d0) then
+           rdz4(k) = abs(rdz4(k))
+        elseif(rz4(k).lt.0.d0) then
+           rz4(k)  = -rz4(k)
+           rdz4(k) = -rdz4(k)
+        endif
+     endif
+     if(is_sph_m) then
+        dxy2_4(k) = rdx4(k)*rdx4(k) + rdy4(k)*rdy4(k)
+        dz2_4(k)  = rdz4(k)*rdz4(k)
+        call amr_xyz_to_rthphi(rx4(k), ry4(k), rz4(k), r_l, th_l, ph_l)
+        call amr_findbasecell(r_l, th_l, ph_l, ixx, iyy, izz)
+        if(ixx.gt.0) then
+           if(cam4_mode.eq.4) then
+              icell4(k) = int(ixx + ((iyy - 1) + (izz - 1)*amr_grid_ny)*amr_grid_nx, c_int)
+              iz4(k)    = int(izz, c_int)
+           else
+              icell4(k) = int(ixx + (iyy - 1)*amr_grid_nx, c_int)
+           endif
+           ix4(k)      = int(ixx, c_int)
+           iy4(k)      = int(iyy, c_int)
+           active_mask = ior(active_mask, int(bit_k, c_int))
+        else
+           idx_n = 0; arr_v = .false.
+           do while((.not.arr_v).and.(idx_n.eq.0))
+              amrray_ix_curr = -1; amrray_iy_curr = -1; amrray_iz_curr = -1
+              call amrray_find_next_location_spher(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                   rdx4(k), rdy4(k), rdz4(k), 0, idx_n, ds_v, arr_v)
+              dsend4(k) = dsend4(k) - ds_v
+              if(need_dx) then
+                 if(idx_n.gt.0) then
+                    ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+                    if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+                    r_l    = sqrt(rx4(k)**2 + ry4(k)**2 + rz4(k)**2)
+                    proj_l = abs(rdx4(k)*rx4(k) + rdy4(k)*ry4(k) + rdz4(k)*rz4(k)) / r_l
+                    az_l   = abs(rdz4(k))
+                    dumt_l = cam_sph_rc(ixx) * cam_sph_tht(iyy)
+                    dump_l = cam_sph_rc(ixx) * cam_sph_thp(iyy)
+                    cdx4(k) = min(cdx4(k), max(cam_sph_dumr(ixx), &
+                         min(dumt_l, dump_l, (az_l*dumt_l + (1.d0-az_l)*dump_l)*proj_l)))
+                 else
+                    dotp_l = rdx4(k)*rx4(k) + rdy4(k)*ry4(k) + rdz4(k)*rz4(k)
+                    bx_l = rx4(k) - dotp_l*rdx4(k)
+                    by_l = ry4(k) - dotp_l*rdy4(k)
+                    bz_l = rz4(k) - dotp_l*rdz4(k)
+                    if(bx_l**2 + by_l**2 + bz_l**2 .le. rin2) cdx4(k) = min(cdx4(k), cav_dx)
+                 endif
+                 if((sub_thresh.gt.0.d0).and.(sub_thresh.gt.cdx4(k)*camera_refine_criterion)) then
+                    arr_v = .true.; idx_n = 0; exit
+                 endif
+              endif
+           enddo
+           if((.not.arr_v).and.(idx_n.gt.0)) then
+              ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+              if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+              icell4(k)   = int(idx_n, c_int)
+              ix4(k)      = int(ixx, c_int)
+              iy4(k)      = int(iyy, c_int)
+              if(cam4_mode.eq.4) iz4(k) = int(izz, c_int)
+              if(cam4_mode.eq.11) then
+                 ray_index     = 0
+                 ray_indexnext = idx_n
+                 call sources_find_srcalp_interpol(rx4(k), ry4(k), rz4(k), snu_v, anu_v, .false., is_spher=.true.)
+                 anu_p4(k) = anu_v
+                 if(sources_interpol_jnu) then
+                    jnu_p4(k) = snu_v(1)
+                    snu_p4(k) = snu_v(1) / (anu_v + 1.d-99)
+                 else
+                    snu_p4(k) = snu_v(1)
+                    jnu_p4(k) = snu_v(1) * (anu_v + 1.d-99)
+                 endif
+              endif
+              active_mask = ior(active_mask, int(bit_k, c_int))
+           endif
+        endif
+     else
+        if(rdx4(k).ne.0.d0) then; invdx4(k) = 1.d0 / rdx4(k); else; invdx4(k) = 0.d0; endif
+        if(rdy4(k).ne.0.d0) then; invdy4(k) = 1.d0 / rdy4(k); else; invdy4(k) = 0.d0; endif
+        if(rdz4(k).ne.0.d0) then; invdz4(k) = 1.d0 / rdz4(k); else; invdz4(k) = 0.d0; endif
+        if(cam4_mode.eq.2) then
+           call amr_findbasecell(rx4(k), ry4(k), rz4(k), ixx, iyy, izz)
+           if(ixx.gt.0) then
+              icell4(k)   = int(ixx + ((iyy - 1) + (izz - 1)*amr_grid_ny)*amr_grid_nx, c_int)
+              ix4(k)      = int(ixx, c_int)
+              iy4(k)      = int(iyy, c_int)
+              iz4(k)      = int(izz, c_int)
+              active_mask = ior(active_mask, int(bit_k, c_int))
+           else
+              amrray_ix_curr = -1; amrray_iy_curr = -1; amrray_iz_curr = -1
+              call amrray_find_next_location_cart(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                   rdx4(k), rdy4(k), rdz4(k), 0, idx_n, ds_v, arr_v, skip_ptr=.true.)
+              dsend4(k) = dsend4(k) - ds_v
+              if((.not.arr_v).and.(idx_n.gt.0)) then
+                 ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+                 if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+                 icell4(k)   = int(idx_n, c_int)
+                 ix4(k)      = int(ixx, c_int)
+                 iy4(k)      = int(iyy, c_int)
+                 iz4(k)      = int(izz, c_int)
+                 active_mask = ior(active_mask, int(bit_k, c_int))
+              endif
+           endif
+        else
+           call amr_findcell(rx4(k), ry4(k), rz4(k), a_ptr)
+           if(associated(a_ptr)) then
+              icell4(k)   = int(a_ptr%leafindex, c_int)
+              active_mask = ior(active_mask, int(bit_k, c_int))
+           else
+              nullify(amrray_cell)
+              call amrray_find_next_location_cart(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                   rdx4(k), rdy4(k), rdz4(k), 0, idx_n, ds_v, arr_v, levelnext=lev_n, skip_ptr=.true.)
+              dsend4(k) = dsend4(k) - ds_v
+              if((.not.arr_v).and.(idx_n.gt.0)) then
+                 if(need_dx) then
+                    deep_lvl(k) = max(deep_lvl(k), int(lev_n, c_int))
+                    if((abort_level.ge.0).and.(lev_n.ge.abort_level)) cycle
+                 endif
+                 if(cam4_mode.eq.13) then
+                    ray_index     = 0
+                    ray_indexnext = idx_n
+                    call sources_find_srcalp_interpol(rx4(k), ry4(k), rz4(k), snu_v, anu_v, .false., is_spher=.false.)
+                    anu_p4(k) = anu_v
+                    if(sources_interpol_jnu) then
+                       jnu_p4(k) = snu_v(1)
+                       snu_p4(k) = snu_v(1) / (anu_v + 1.d-99)
+                    else
+                       snu_p4(k) = snu_v(1)
+                       jnu_p4(k) = snu_v(1) * (anu_v + 1.d-99)
+                    endif
+                 endif
+                 icell4(k)   = int(idx_n, c_int)
+                 active_mask = ior(active_mask, int(bit_k, c_int))
+              endif
+           endif
+        endif
+     endif
+  enddo
+  !
+  ! Persistent 4-ray AVX2 stepping loop
+  !
+  mirror_i = merge(1_c_int, 0_c_int, amrray_mirror_equator)
+  cyclic_i = merge(1_c_int, 0_c_int, amr_cyclic_xyz(3))
+  do_cdx_i = merge(1_c_int, 0_c_int, need_dx)
+  ijnu_i   = merge(1_c_int, 0_c_int, sources_interpol_jnu)
+  maxda_v  = merge(camera_maxdphi, 0.d0, camera_maxdphi.gt.0.d0)
+  if(rt_mode.eq.1) then
+     c_mode = 1_c_int
+  elseif(nst_in.eq.4) then
+     c_mode = 2_c_int
+  else
+     c_mode = 0_c_int
+  endif
+  do while(active_mask.ne.0_c_int)
+     if(cam4_mode.eq.1) then
+        if(c_mode.eq.0_c_int) then
+           ev_mask = radmc_cam_trace4_spher2d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), mirror_i, active_mask, &
+                0_c_int, do_cdx_i, sub_thresh, camera_refine_criterion, rin2, cav_dx,  &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq,     &
+                cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,                    &
+                sources_cache_alp, sources_cache_src,                                  &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, v1_4, cdx4,    &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, icell4, status_out)
+        elseif(c_mode.eq.2_c_int) then
+           ev_mask = radmc_cam_trace4_spher2d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), mirror_i, active_mask, &
+                2_c_int, do_cdx_i, sub_thresh, camera_refine_criterion, rin2, cav_dx,  &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq,     &
+                cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,                    &
+                sources_cache_alp, sources_cache_src,                                  &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, val4_st, cdx4, &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, icell4, status_out)
+        else
+           ev_mask = radmc_cam_trace4_spher2d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), mirror_i, active_mask, &
+                1_c_int, do_cdx_i, sub_thresh, camera_refine_criterion, rin2, cav_dx,  &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq,     &
+                cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,                    &
+                sources_cache_alp, dummy_d,                                            &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, v1_4, cdx4,    &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, icell4, status_out)
+        endif
+     elseif(cam4_mode.eq.4) then
+        if(c_mode.eq.0_c_int) then
+           ev_mask = radmc_cam_trace4_spher3d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int),    &
+                mirror_i, cyclic_i, active_mask, 0_c_int, do_cdx_i,                        &
+                sub_thresh, camera_refine_criterion, rin2, cav_dx,                         &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), amrray_finegrid_ph(1,1,0), &
+                cam_sph_topq, cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,          &
+                sources_cache_alp, sources_cache_src,                                      &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, v1_4, cdx4,        &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        elseif(c_mode.eq.2_c_int) then
+           ev_mask = radmc_cam_trace4_spher3d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int),    &
+                mirror_i, cyclic_i, active_mask, 2_c_int, do_cdx_i,                        &
+                sub_thresh, camera_refine_criterion, rin2, cav_dx,                         &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), amrray_finegrid_ph(1,1,0), &
+                cam_sph_topq, cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,          &
+                sources_cache_alp, sources_cache_src,                                      &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, val4_st, cdx4,     &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        else
+           ev_mask = radmc_cam_trace4_spher3d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int),    &
+                mirror_i, cyclic_i, active_mask, 1_c_int, do_cdx_i,                        &
+                sub_thresh, camera_refine_criterion, rin2, cav_dx,                         &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), amrray_finegrid_ph(1,1,0), &
+                cam_sph_topq, cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,          &
+                sources_cache_alp, dummy_d,                                                &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, v1_4, cdx4,        &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        endif
+     elseif(cam4_mode.eq.11) then
+        ev_mask = radmc_cam_trace4_2nd_spher2d_avx2( &
+             int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), mirror_i, active_mask, &
+             ijnu_i, do_cdx_i, maxda_v, sub_thresh, camera_refine_criterion, rin2, cav_dx, &
+             amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq,     &
+             amr_finegrid_xi(1,1,0), amr_finegrid_invdxi(1,1,0),                    &
+             amr_finegrid_xi(1,2,0), amr_finegrid_invdxi(1,2,0),                    &
+             cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp,                    &
+             sources_vertex_anu(1), sources_vertex_snu(1,1),                        &
+             rx4, ry4, rz4, rdx4, rdy4, rdz4, dxy2_4, dz2_4, dsend4, v1_4,          &
+             anu_p4, snu_p4, jnu_p4, cdx4, ix4, iy4, icell4, status_out)
+     elseif(cam4_mode.eq.2) then
+        if(c_mode.eq.0_c_int) then
+           ev_mask = radmc_cam_trace4_cart_reg_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int), &
+                active_mask, 0_c_int,                                                   &
+                amr_finegrid_xi(1,1,0), amr_finegrid_xi(1,2,0), amr_finegrid_xi(1,3,0), &
+                sources_cache_alp, sources_cache_src,                                   &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4, dsend4, v1_4,  &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        elseif(c_mode.eq.2_c_int) then
+           ev_mask = radmc_cam_trace4_cart_reg_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int), &
+                active_mask, 2_c_int,                                                   &
+                amr_finegrid_xi(1,1,0), amr_finegrid_xi(1,2,0), amr_finegrid_xi(1,3,0), &
+                sources_cache_alp, sources_cache_src,                                   &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4, dsend4, val4_st, &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        else
+           ev_mask = radmc_cam_trace4_cart_reg_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(amr_grid_nz,c_int), &
+                active_mask, 1_c_int,                                                   &
+                amr_finegrid_xi(1,1,0), amr_finegrid_xi(1,2,0), amr_finegrid_xi(1,3,0), &
+                sources_cache_alp, dummy_d,                                             &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4, dsend4, v1_4,  &
+                taustop4, xstop4, ystop4, zstop4, ix4, iy4, iz4, icell4, status_out)
+        endif
+     elseif(cam4_mode.eq.3) then
+        if(amrray_node_nmax.gt.0) then
+           if(c_mode.eq.0_c_int) then
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 0_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, amrray_node_xc, amrray_node_child, &
+                   sources_cache_alp, sources_cache_src,                          &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, v1_4, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           elseif(c_mode.eq.2_c_int) then
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 2_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, amrray_node_xc, amrray_node_child, &
+                   sources_cache_alp, sources_cache_src,                          &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, val4_st, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           else
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 1_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, amrray_node_xc, amrray_node_child, &
+                   sources_cache_alp, dummy_d,                                    &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, v1_4, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           endif
+        else
+           if(c_mode.eq.0_c_int) then
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 0_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, dummy_d, dummy_i,        &
+                   sources_cache_alp, sources_cache_src,                          &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, v1_4, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           elseif(c_mode.eq.2_c_int) then
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 2_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, dummy_d, dummy_i,        &
+                   sources_cache_alp, sources_cache_src,                          &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, val4_st, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           else
+              ev_mask = radmc_cam_trace4_cart_amr_avx2( &
+                   int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int), &
+                   active_mask, 1_c_int, do_cdx_i, int(abort_level,c_int),        &
+                   amrray_leaf_bounds, amrray_leaf_info, dummy_d, dummy_i,        &
+                   sources_cache_alp, dummy_d,                                    &
+                   rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,       &
+                   dsend4, v1_4, deep_lvl, taustop4, xstop4, ystop4, zstop4, icell4, status_out)
+           endif
+        endif
+     else ! cam4_mode == 13 (Cart AMR 2nd-order)
+        if(amrray_node_nmax.gt.0) then
+           ev_mask = radmc_cam_trace4_2nd_cart_amr_avx2( &
+                int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int),    &
+                active_mask, ijnu_i, do_cdx_i, int(abort_level,c_int),            &
+                amrray_leaf_bounds, amrray_leaf_info, amrray_node_xc, amrray_node_child, &
+                amr_cell_corners(1,1,1,1), sources_vertex_anu(1), sources_vertex_snu(1,1), &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,          &
+                dsend4, v1_4, anu_p4, snu_p4, jnu_p4, deep_lvl, icell4, status_out)
+        else
+           ev_mask = radmc_cam_trace4_2nd_cart_amr_avx2( &
+                int(amr_xdim,c_int), int(amr_ydim,c_int), int(amr_zdim,c_int),    &
+                active_mask, ijnu_i, do_cdx_i, int(abort_level,c_int),            &
+                amrray_leaf_bounds, amrray_leaf_info, dummy_d, dummy_i,           &
+                amr_cell_corners(1,1,1,1), sources_vertex_anu(1), sources_vertex_snu(1,1), &
+                rx4, ry4, rz4, rdx4, rdy4, rdz4, invdx4, invdy4, invdz4,          &
+                dsend4, v1_4, anu_p4, snu_p4, jnu_p4, deep_lvl, icell4, status_out)
+        endif
+     endif
+     !
+     do k=1,4
+        bit_k = ishft(1, k-1)
+        if(status_out(k).ne.0_c_int) active_mask = iand(active_mask, int(not(bit_k), c_int))
+     enddo
+     !
+     if(ev_mask.ne.0_c_int) then
+        if(is_sph_m) then
+           ! Jump across central cavity / polar cone vacuum in scalar
+           do k=1,4
+              bit_k = ishft(1, k-1)
+              if(status_out(k).ne.3_c_int) cycle
+              idx_n = 0; arr_v = .false.
+              do while((.not.arr_v).and.(idx_n.eq.0))
+                 amrray_ix_curr = -1; amrray_iy_curr = -1; amrray_iz_curr = -1
+                 call amrray_find_next_location_spher(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                      rdx4(k), rdy4(k), rdz4(k), 0, idx_n, ds_v, arr_v)
+                 dsend4(k) = dsend4(k) - ds_v
+                 if(need_dx) then
+                    if(idx_n.gt.0) then
+                       ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+                       if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+                       r_l    = sqrt(rx4(k)**2 + ry4(k)**2 + rz4(k)**2)
+                       proj_l = abs(rdx4(k)*rx4(k) + rdy4(k)*ry4(k) + rdz4(k)*rz4(k)) / r_l
+                       az_l   = abs(rdz4(k))
+                       dumt_l = cam_sph_rc(ixx) * cam_sph_tht(iyy)
+                       dump_l = cam_sph_rc(ixx) * cam_sph_thp(iyy)
+                       cdx4(k) = min(cdx4(k), max(cam_sph_dumr(ixx), &
+                            min(dumt_l, dump_l, (az_l*dumt_l + (1.d0-az_l)*dump_l)*proj_l)))
+                    else
+                       dotp_l = rdx4(k)*rx4(k) + rdy4(k)*ry4(k) + rdz4(k)*rz4(k)
+                       bx_l = rx4(k) - dotp_l*rdx4(k)
+                       by_l = ry4(k) - dotp_l*rdy4(k)
+                       bz_l = rz4(k) - dotp_l*rdz4(k)
+                       if(bx_l**2 + by_l**2 + bz_l**2 .le. rin2) cdx4(k) = min(cdx4(k), cav_dx)
+                    endif
+                    if((sub_thresh.gt.0.d0).and.(sub_thresh.gt.cdx4(k)*camera_refine_criterion)) then
+                       arr_v = .true.; idx_n = 0; exit
+                    endif
+                 endif
+              enddo
+              if((.not.arr_v).and.(idx_n.gt.0)) then
+                 ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+                 if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+                 icell4(k)   = int(idx_n, c_int)
+                 ix4(k)      = int(ixx, c_int)
+                 iy4(k)      = int(iyy, c_int)
+                 if(cam4_mode.eq.4) iz4(k) = int(izz, c_int)
+                 if(cam4_mode.eq.11) then
+                    ray_index     = 0
+                    ray_indexnext = idx_n
+                    call sources_find_srcalp_interpol(rx4(k), ry4(k), rz4(k), snu_v, anu_v, .false., is_spher=.true.)
+                    anu_p4(k) = anu_v
+                    if(sources_interpol_jnu) then
+                       jnu_p4(k) = snu_v(1)
+                       snu_p4(k) = snu_v(1) / (anu_v + 1.d-99)
+                    else
+                       snu_p4(k) = snu_v(1)
+                       jnu_p4(k) = snu_v(1) * (anu_v + 1.d-99)
+                    endif
+                 endif
+                 active_mask = ior(active_mask, int(bit_k, c_int))
+              endif
+           enddo
+        elseif(cam4_mode.eq.2) then
+           ! Resolve rare exact grid-edge tie via 1 scalar step (regular Cartesian)
+           do k=1,4
+              bit_k = ishft(1, k-1)
+              if(status_out(k).ne.4_c_int) cycle
+              ic_old = icell4(k)
+              px_old = rx4(k); py_old = ry4(k); pz_old = rz4(k)
+              amrray_ix_curr = ix4(k); amrray_iy_curr = iy4(k); amrray_iz_curr = iz4(k)
+              call amrray_find_next_location_cart(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                   rdx4(k), rdy4(k), rdz4(k), ic_old, idx_n, ds_v, arr_v, skip_ptr=.true.)
+              dsend4(k) = dsend4(k) - ds_v
+              if(rt_mode.eq.0) then
+                 xp = sources_cache_alp(1,ic_old) * ds_v
+                 if(xp.gt.0.d0) then
+                    if(xp.gt.1d-4) then
+                       if(xp.gt.700.d0) then; ex_v = 0.d0; ex1_v = 1.d0
+                       else; ex_v = exp(-xp); ex1_v = 1.d0 - ex_v; endif
+                    else
+                       ex1_v = xp
+                       ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                    endif
+                    if(nst_in.eq.4) then
+                       val4_st(1:4,k) = ex_v * val4_st(1:4,k) + ex1_v * sources_cache_src(1,1:4,ic_old)
+                    else
+                       v1_4(k) = ex_v * v1_4(k) + ex1_v * sources_cache_src(1,1,ic_old)
+                    endif
+                 endif
+              else
+                 dtau1  = sources_cache_alp(1,ic_old) * ds_v
+                 dummy2 = v1_4(k) + dtau1
+                 if(dummy2.ge.taustop4(k)) then
+                    if(taustop4(k).gt.0.d0) then
+                       epstau = (taustop4(k) - v1_4(k)) / dtau1
+                       xstop4(k) = px_old + epstau * (rx4(k) - px_old)
+                       ystop4(k) = py_old + epstau * (ry4(k) - py_old)
+                       zstop4(k) = pz_old + epstau * (rz4(k) - pz_old)
+                    endif
+                    taustop4(k) = 1.d91
+                    v1_4(k) = dummy2
+                    arr_v = .true.
+                 else
+                    v1_4(k) = dummy2
+                 endif
+              endif
+              if((.not.arr_v).and.(idx_n.gt.0)) then
+                 ixx = amrray_ix_next; iyy = amrray_iy_next; izz = amrray_iz_next
+                 if(ixx.le.0) call amr_regular_get_ixyz(idx_n, ixx, iyy, izz)
+                 icell4(k)   = int(idx_n, c_int)
+                 ix4(k)      = int(ixx, c_int)
+                 iy4(k)      = int(iyy, c_int)
+                 iz4(k)      = int(izz, c_int)
+                 active_mask = ior(active_mask, int(bit_k, c_int))
+              endif
+           enddo
+        else ! cam4_mode == 3 or 13 (Cart AMR tie fallback)
+           do k=1,4
+              bit_k = ishft(1, k-1)
+              if(status_out(k).ne.4_c_int) cycle
+              ic_old = icell4(k)
+              px_old = rx4(k); py_old = ry4(k); pz_old = rz4(k)
+              call amrray_find_next_location_cart(dsend4(k), rx4(k), ry4(k), rz4(k), &
+                   rdx4(k), rdy4(k), rdz4(k), ic_old, idx_n, ds_v, arr_v, levelnext=lev_n, skip_ptr=.true.)
+              dsend4(k) = dsend4(k) - ds_v
+              if(cam4_mode.eq.13) then
+                 ray_index     = ic_old
+                 ray_indexnext = idx_n
+                 call sources_find_srcalp_interpol(rx4(k), ry4(k), rz4(k), snu_v, anu_v, .false., is_spher=.false.)
+                 ac_s = anu_v
+                 if(sources_interpol_jnu) then
+                    jc_s = snu_v(1)
+                    sc_s = snu_v(1) / (ac_s + 1.d-99)
+                 else
+                    sc_s = snu_v(1)
+                    jc_s = snu_v(1) * (ac_s + 1.d-99)
+                 endif
+                 half_ds_s = 0.5d0 * ds_v
+                 dtau1     = (anu_p4(k) + ac_s) * half_ds_s
+                 if(sources_interpol_jnu) then
+                    tmax_s = (jnu_p4(k) + jc_s) * half_ds_s
+                 else
+                    tmax_s = (anu_p4(k)*snu_p4(k) + ac_s*sc_s) * half_ds_s
+                 endif
+                 if(dtau1.gt.1.d-6) then
+                    if(dtau1.gt.709.d0) then; xp = 0.d0; else; xp = exp(-dtau1); endif
+                    e0_s = 1.d0 - xp; e1_s = dtau1 - e0_s
+                    bx_s = e1_s / dtau1; ax_s = e0_s - bx_s
+                 else
+                    ax_s = 0.5d0 * dtau1; bx_s = 0.5d0 * dtau1; xp = 1.d0 - dtau1
+                 endif
+                 if(dtau1.gt.1.d-9) then
+                    qdr_s = ax_s * snu_p4(k) + bx_s * sc_s
+                 else
+                    qdr_s = tmax_s
+                 endif
+                 if(qdr_s.gt.tmax_s) qdr_s = tmax_s
+                 v1_4(k)   = xp * v1_4(k) + qdr_s
+                 anu_p4(k) = ac_s; snu_p4(k) = sc_s; jnu_p4(k) = jc_s
+              elseif(rt_mode.eq.0) then
+                 xp = sources_cache_alp(1,ic_old) * ds_v
+                 if(xp.gt.0.d0) then
+                    if(xp.gt.1d-4) then
+                       if(xp.gt.700.d0) then; ex_v = 0.d0; ex1_v = 1.d0
+                       else; ex_v = exp(-xp); ex1_v = 1.d0 - ex_v; endif
+                    else
+                       ex1_v = xp
+                       ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                    endif
+                    if(nst_in.eq.4) then
+                       val4_st(1:4,k) = ex_v * val4_st(1:4,k) + ex1_v * sources_cache_src(1,1:4,ic_old)
+                    else
+                       v1_4(k) = ex_v * v1_4(k) + ex1_v * sources_cache_src(1,1,ic_old)
+                    endif
+                 endif
+              else
+                 dtau1  = sources_cache_alp(1,ic_old) * ds_v
+                 dummy2 = v1_4(k) + dtau1
+                 if(dummy2.ge.taustop4(k)) then
+                    if(taustop4(k).gt.0.d0) then
+                       epstau = (taustop4(k) - v1_4(k)) / dtau1
+                       xstop4(k) = px_old + epstau * (rx4(k) - px_old)
+                       ystop4(k) = py_old + epstau * (ry4(k) - py_old)
+                       zstop4(k) = pz_old + epstau * (rz4(k) - pz_old)
+                    endif
+                    taustop4(k) = 1.d91
+                    v1_4(k) = dummy2
+                    arr_v = .true.
+                 else
+                    v1_4(k) = dummy2
+                 endif
+              endif
+              if((.not.arr_v).and.(idx_n.gt.0)) then
+                 if(need_dx) then
+                    deep_lvl(k) = max(deep_lvl(k), int(lev_n, c_int))
+                    if((abort_level.ge.0).and.(lev_n.ge.abort_level)) cycle
+                 endif
+                 icell4(k)   = int(idx_n, c_int)
+                 active_mask = ior(active_mask, int(bit_k, c_int))
+              endif
+           enddo
+        endif
+     endif
+  enddo
+  !
+  if(nst_in.eq.1) val4_st(1,1:4) = v1_4(1:4)
+  if(need_dx.and.(.not.is_sph_m)) then
+     do k=1,4
+        if(iand(lane_mask_in, ishft(1, k-1)).ne.0) then
+           cdx4(k) = dx_base_l / dble(ishft(1, int(deep_lvl(k))))
+        endif
+     enddo
+  endif
+  if(rt_mode.eq.1) then
+     do k=1,4
+        if(iand(lane_mask_in, ishft(1, k-1)).eq.0) cycle
+        if(xstop4(k).gt.-1.d90) then
+           if(.not.camera_localobserver) then
+              xbk = xstop4(k) - camera_pointing_position(1)
+              ybk = ystop4(k) - camera_pointing_position(2)
+              spy = camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+              ybk = spy
+              zbk = zstop4(k) - camera_pointing_position(3)
+              spz = -camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+              dstop4(k) = spz
+           else
+              dstop4(k) = sqrt((camera_observer_position(1)-xstop4(k))**2 + &
+                               (camera_observer_position(2)-ystop4(k))**2 + &
+                               (camera_observer_position(3)-zstop4(k))**2)
+           endif
+        endif
+     enddo
+  endif
+end subroutine camera_trace4_quad_cached
 
 !-------------------------------------------------------------------------
 !            SET THE STARTING POINT AND DIRECTION OF RAY IN IMAGE
@@ -595,6 +1657,24 @@ subroutine camera_set_ray(px,py,x,y,z,dirx,diry,dirz,distance)
   double precision :: xbk,ybk,zbk
   double precision :: dirx,diry,dirz
   double precision :: distance,dum,shift,dumy,dumz,cs,sn
+  !
+  ! Fast path using precomputed image basis for observer at infinity
+  !
+  if(cam_ray_precomp_valid.and.(.not.camera_localobserver)) then
+     x        = cam_ray_orig(1) + px * cam_ray_ux(1) + py * cam_ray_uy(1)
+     y        = cam_ray_orig(2) + px * cam_ray_ux(2) + py * cam_ray_uy(2)
+     z        = cam_ray_orig(3) + px * cam_ray_ux(3) + py * cam_ray_uy(3)
+     dirx     = cam_ray_dir0(1)
+     diry     = cam_ray_dir0(2)
+     dirz     = cam_ray_dir0(3)
+     distance = 1d99
+     if(camera_stokesvector) then
+        ray_cart_svec(1) = cam_ray_svec0(1)
+        ray_cart_svec(2) = cam_ray_svec0(2)
+        ray_cart_svec(3) = cam_ray_svec0(3)
+     endif
+     return
+  endif
   !
   ! First find out how far we should push the starting points of the ray
   ! back to be absolutely sure that the start behind the object.
@@ -1081,15 +2161,27 @@ end subroutine camera_set_ray_stars_pntsrc
 ! camera_ray1d_raytrace which is an alternative). 
 !-------------------------------------------------------------------------
 subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
-                           celldxmin,intensity)
+                           celldxmin,intensity,need_celldxmin,subpix_thresh)
   implicit none
+  !GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
   double precision :: x,y,z,dx,dy,dz,dum,distance,celldxmin
   double precision :: r,theta,phi
   double precision :: intensity(1:nrfreq,1:4)
-  integer :: ispec,nrfreq,deepestlevel
+  logical, optional, intent(in) :: need_celldxmin
+  double precision, optional, intent(in) :: subpix_thresh
+  integer :: ispec,nrfreq,deepestlevel,istar_loc,k_cache,nf_c,k_m
   integer :: inu,levelnext,itemplate,inu0,inu1,iddr
-  logical :: arrived
-  double precision :: xp,xp1,dummy,dummy2,epstau
+  integer :: ip_m,ic_m,itmp_m,k0_m,k1_m
+  logical :: arrived,do_celldxmin,do_early_abort,use_cache,use_cache_2d,use_vmulti,any_jump,need_jnu_m
+  logical :: is_cart_reg_c,is_cart_flat_c,is_spher_2d_c,is_spher_3d_c,has_sph_c,no_sph_c,skip_ptr_c,use_maxda_c
+  logical :: can_c_1st_sph2d,can_c_2nd_sph2d
+  integer(c_int) :: ix_c,iy_c,ic_c,st_c,mirror_c,do_cdx_c,ijnu_c2,nojnu0_c
+  double precision :: rin2_c,cav_dx_c,maxda_c
+  double precision :: xp,xp1,xp_max,ex_v,ex1_v,ex_s,min_alp
+  double precision :: invdx_r,invdy_r,invdz_r,dxy2_r,dz2_r
+  double precision :: amax_m(1:2),half_ds,dtau_max_seg,dtau_blk,dtau_min_blk,xp_blk,xp_min_blk
+  double precision :: ap_s,ac_s,sp_s,sc_s,tmax_s,qdr_s,jp_s,jc_s
+  double precision :: dummy,dummy2,epstau,thresh_val,dx_base
   double precision :: dumm,dumr,dumt,dump,dumx,dumy,dumz,thscale
   double precision :: src(1:nrfreq,1:4),alp(1:nrfreq)
   type(amr_branch), pointer :: a,b
@@ -1097,13 +2189,33 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   doubleprecision :: anu_prev,snu_prev(1:4),jnu_prev(1:4)
   doubleprecision :: anu_curr,snu_curr(1:4),jnu_curr(1:4)
   doubleprecision :: ln_anu_prev,ln_jnu_prev,ln_anu_curr,ln_jnu_curr
-  doubleprecision :: dtau1,e0,e1,ax,bx,proj
+  doubleprecision :: dtau1,e0,e1,ax,bx,proj,dnu_j,nu_lo,nu_hi
   doubleprecision :: nstp,nu,nu0,nu0_prev,nu0_curr
   doubleprecision :: ap,jp(1:4),sp(1:4),ac,jc(1:4),sc(1:4),theomax(1:4),qdr(1:4)
   doubleprecision :: duc,eps,eps1,eps0,temp,resol,margin
   integer :: nsteps,iline,ilactive,istep,idir
   integer :: ixx,iyy,izz,bc_idir,bc_ilr
   double precision :: xbk,ybk,zbk,spx,spy,spz,rx1,ry1,rz1,rx0,ry0,rz0
+  !
+  do_celldxmin = .true.
+  if(present(need_celldxmin)) do_celldxmin = need_celldxmin
+  do_early_abort = .false.
+  thresh_val     = -1.d0
+  if(present(subpix_thresh)) then
+     if(subpix_thresh.gt.0.d0) then
+        do_early_abort = .true.
+        thresh_val     = subpix_thresh
+     endif
+  endif
+  nf_c = inu1 - inu0 + 1
+  use_cache = sources_cache_active .and. (sources_cache_inu0.eq.inu0) .and. &
+              (sources_cache_inu1.eq.inu1) .and. (.not.camera_secondorder)
+  use_cache_2d = sources_cache_2daniso .and. (sources_cache_inu0.eq.inu0) .and. &
+                 (sources_cache_inu1.eq.inu1) .and. (.not.camera_secondorder) .and. &
+                 (camera_tracemode.eq.1) .and. (nf_c.eq.1)
+  use_vmulti = camera_secondorder .and. (inu1.gt.inu0) .and. &
+               sources_vertex_multi_active .and. (sources_vertex_multi_inu0.eq.inu0) .and. &
+               (sources_vertex_multi_inu1.eq.inu1)
   !
   ! Do checks
   !
@@ -1115,13 +2227,58 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
         write(stdo,*) 'ERROR in camera_serial_raytrace: dust is not activated...'
         stop
      endif
-!     if(.not.allocated(camera_ray_jnu)) stop 4560
-!     if(.not.allocated(camera_ray_alpnu)) stop 4561
   endif
-  if(camera_secondorder.and.(inu0.ne.inu1)) then
+  if(camera_secondorder.and.(inu0.ne.inu1).and.(.not.use_vmulti)) then
      write(stdo,*) 'ERROR: With second order integration it is impossible to '
      write(stdo,*) 'raytrace multiple frequencies at the same time'
      stop
+  endif
+  need_jnu_m = .false.
+  ip_m = 1
+  ic_m = 2
+  amax_m(1:2) = 0.d0
+  if(use_vmulti) then
+     need_jnu_m = sources_interpol_jnu .or. camera_catch_doppler_line .or. camera_stokesvector
+     if(allocated(anu_m)) then
+        if(size(anu_m,1).ne.nf_c) deallocate(anu_m)
+     endif
+     if(.not.allocated(anu_m)) allocate(anu_m(1:nf_c,1:2))
+     if(allocated(snu_m)) then
+        if(size(snu_m,1).ne.nf_c) deallocate(snu_m)
+     endif
+     if(.not.allocated(snu_m)) allocate(snu_m(1:nf_c,1:4,1:2))
+     anu_m(1:nf_c,1:2) = 0.d0
+     if(camera_stokesvector) then
+        snu_m(1:nf_c,1:4,1:2) = 0.d0
+     else
+        snu_m(1:nf_c,1,1:2) = 0.d0
+     endif
+     if(need_jnu_m) then
+        if(allocated(jnu_m)) then
+           if(size(jnu_m,1).ne.nf_c) deallocate(jnu_m)
+        endif
+        if(.not.allocated(jnu_m)) allocate(jnu_m(1:nf_c,1:4,1:2))
+        if(camera_stokesvector) then
+           jnu_m(1:nf_c,1:4,1:2) = 0.d0
+        else
+           jnu_m(1:nf_c,1,1:2) = 0.d0
+        endif
+     endif
+     if(camera_catch_doppler_line) then
+        if(allocated(ln_anu_m)) then
+           if(size(ln_anu_m,1).ne.nf_c) deallocate(ln_anu_m,ln_jnu_m,nsteps_m)
+        endif
+        if(.not.allocated(ln_anu_m)) allocate(ln_anu_m(1:nf_c,1:2), ln_jnu_m(1:nf_c,1:2), nsteps_m(1:nf_c))
+        ln_anu_m(1:nf_c,1:2) = 0.d0
+        ln_jnu_m(1:nf_c,1:2) = 0.d0
+        nsteps_m(1:nf_c)     = 0
+     endif
+  endif
+  istar_loc = 0
+  if((igrid_type.lt.100).and.(igrid_coord.lt.100)) then
+     dx_base = amr_grid_xi(2,1) - amr_grid_xi(1,1)
+  else
+     dx_base = 0.d0
   endif
   !
   ! Set defaults
@@ -1156,7 +2313,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   !
   ! Check the dust scattering
   !
-  if(scattering_mode.ge.1) then
+  if((scattering_mode.ge.1).and.(debug_check_all.eq.1)) then
      if(scattering_mode.eq.1) then
         !
         ! Isotropic scattering mode
@@ -1324,17 +2481,13 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            call amr_findcell(x,y,z,a)
            if(associated(a)) then
-              !
-              ! We start inside the domain
-              !
               ray_index     = a%leafindex
               ray_indexnext = 0
+              amrray_cell   => a
            else
-              !
-              ! We start outside the domain, so all indices must be 0
-              !
               ray_index     = 0
               ray_indexnext = 0
+              nullify(amrray_cell)
            endif
         else
            !
@@ -1342,11 +2495,17 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            call amr_findbasecell(x,y,z,ixx,iyy,izz)
            if(ixx.gt.0) then
-              ray_index     = ixx+((iyy-1)+(izz-1)*amr_grid_ny)*amr_grid_nx
-              ray_indexnext = 0
+              ray_index      = ixx+((iyy-1)+(izz-1)*amr_grid_ny)*amr_grid_nx
+              ray_indexnext  = 0
+              amrray_ix_curr = ixx
+              amrray_iy_curr = iyy
+              amrray_iz_curr = izz
            else
-              ray_index     = 0
-              ray_indexnext = 0
+              ray_index      = 0
+              ray_indexnext  = 0
+              amrray_ix_curr = -1
+              amrray_iy_curr = -1
+              amrray_iz_curr = -1
            endif
         endif
         !
@@ -1361,17 +2520,13 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            call amr_findcell(r,theta,phi,a)
            if(associated(a)) then
-              !
-              ! We start inside the domain
-              !
               ray_index     = a%leafindex
               ray_indexnext = 0
+              amrray_cell   => a
            else
-              !
-              ! We start outside the domain, so all indices must be 0
-              !
               ray_index     = 0
               ray_indexnext = 0
+              nullify(amrray_cell)
            endif
         else
            !
@@ -1379,11 +2534,17 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            call amr_findbasecell(r,theta,phi,ixx,iyy,izz)
            if(ixx.gt.0) then
-              ray_index     = ixx+((iyy-1)+(izz-1)*amr_grid_ny)*amr_grid_nx
-              ray_indexnext = 0
+              ray_index      = ixx+((iyy-1)+(izz-1)*amr_grid_ny)*amr_grid_nx
+              ray_indexnext  = 0
+              amrray_ix_curr = ixx
+              amrray_iy_curr = iyy
+              amrray_iz_curr = izz
            else
-              ray_index     = 0
-              ray_indexnext = 0
+              ray_index      = 0
+              ray_indexnext  = 0
+              amrray_ix_curr = -1
+              amrray_iy_curr = -1
+              amrray_iz_curr = -1
            endif
         endif
 !        write(stdo,*) 'FINDING CELL NOT YET READY FOR SPHERICAL COORDINATES'
@@ -1398,10 +2559,112 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
      stop
   endif
   !
+  ! Hoist per-ray direction invariants and specialized stepper dispatch flags
+  !
+  has_sph_c      = allocated(amrray_spheres_sphidx)
+  skip_ptr_c     = (.not.camera_secondorder).and.(sources_cache_active.or.sources_cache_2daniso)
+  is_cart_reg_c  = (igrid_type.lt.100).and.(igrid_coord.lt.100).and.(.not.amr_tree_present).and.(.not.amrray_selfcheck)
+  is_cart_flat_c = (igrid_type.lt.100).and.(igrid_coord.lt.100).and.amr_tree_present.and.amrray_leaf_flat_ready.and.(.not.amrray_selfcheck)
+  is_spher_2d_c  = (igrid_type.lt.100).and.(igrid_coord.ge.100).and.(igrid_coord.lt.200).and. &
+                   (.not.amr_tree_present).and.(.not.amrray_selfcheck).and.(amr_ydim.ne.0).and.(amr_zdim.eq.0)
+  is_spher_3d_c  = (igrid_type.lt.100).and.(igrid_coord.ge.100).and.(igrid_coord.lt.200).and. &
+                   (.not.amr_tree_present).and.(.not.amrray_selfcheck).and.(amr_ydim.ne.0).and.(amr_zdim.ne.0)
+  use_maxda_c    = (camera_maxdphi.gt.0.d0).and.(camera_secondorder.or.dust_2daniso)
+  if(igrid_coord.lt.100) then
+     if(ray_cart_dirx.ne.0.d0) then; invdx_r = 1.d0 / ray_cart_dirx; else; invdx_r = 0.d0; endif
+     if(ray_cart_diry.ne.0.d0) then; invdy_r = 1.d0 / ray_cart_diry; else; invdy_r = 0.d0; endif
+     if(ray_cart_dirz.ne.0.d0) then; invdz_r = 1.d0 / ray_cart_dirz; else; invdz_r = 0.d0; endif
+     dxy2_r = 0.d0; dz2_r = 0.d0
+  else
+     invdx_r = 0.d0; invdy_r = 0.d0; invdz_r = 0.d0
+     dxy2_r = ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry
+     dz2_r  = ray_cart_dirz*ray_cart_dirz
+  endif
+  can_c_1st_sph2d = .false.
+  can_c_2nd_sph2d = .false.
+  if(can_c_1st_sph2d .or. can_c_2nd_sph2d) then
+     mirror_c = merge(1_c_int, 0_c_int, amrray_mirror_equator)
+     do_cdx_c = merge(1_c_int, 0_c_int, do_celldxmin)
+     rin2_c   = amr_grid_xi(1,1)**2
+     cav_dx_c = camera_spher_cavity_relres * amr_grid_xi(1,1)
+     ijnu_c2  = merge(1_c_int, 0_c_int, sources_interpol_jnu)
+     maxda_c  = merge(camera_maxdphi, 0.d0, use_maxda_c)
+     nojnu0_c = merge(1_c_int, 0_c_int, (incl_stellarsrc.eq.0).and.(.not.rt_incl_userdef_srcalp).and. &
+                                        (scattering_mode.eq.0).and.(.not.rt_incl_lines))
+  endif
+  !
   ! Now trace
   !
   arrived = .false.
   do while(.not.arrived)
+     !
+     ! Fused C/AVX2 full-ray multi-wavelength 2D regular spherical fast paths
+     !
+     if(can_c_1st_sph2d .and. (ray_index.gt.0)) then
+        if(amrray_ix_curr.le.0) call amr_regular_get_ixyz(ray_index, amrray_ix_curr, amrray_iy_curr, amrray_iz_curr)
+        ix_c = int(amrray_ix_curr, c_int)
+        iy_c = int(amrray_iy_curr, c_int)
+        ic_c = int(ray_index, c_int)
+        st_c = radmc_cam_ray_1st_mlam_spher2d_avx2( &
+             int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(nf_c,c_int), &
+             mirror_c, do_cdx_c, thresh_val, camera_refine_criterion, rin2_c, cav_dx_c, &
+             amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq, &
+             cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp, &
+             sources_cache_alp, sources_cache_alpmax, sources_cache_src, &
+             ray_cart_x, ray_cart_y, ray_cart_z, &
+             ray_cart_dirx, ray_cart_diry, ray_cart_dirz, dxy2_r, dz2_r, &
+             ray_dsend, celldxmin, ix_c, iy_c, ic_c, intensity(inu0,1))
+        amrray_ix_curr = int(ix_c); amrray_iy_curr = int(iy_c); ray_index = int(ic_c)
+        if(st_c.eq.5_c_int) return
+        if((st_c.eq.2_c_int).or.(st_c.eq.6_c_int)) then
+           arrived = .true.
+           exit
+        endif
+        cycle
+     elseif(can_c_2nd_sph2d .and. (ray_index.gt.0)) then
+        if(amrray_ix_curr.le.0) call amr_regular_get_ixyz(ray_index, amrray_ix_curr, amrray_iy_curr, amrray_iz_curr)
+        ix_c = int(amrray_ix_curr, c_int)
+        iy_c = int(amrray_iy_curr, c_int)
+        ic_c = int(ray_index, c_int)
+        if(need_jnu_m) then
+           st_c = radmc_cam_ray_2nd_mlam_spher2d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(nf_c,c_int), &
+                mirror_c, ijnu_c2, do_cdx_c, nojnu0_c, &
+                maxda_c, thresh_val, camera_refine_criterion, rin2_c, cav_dx_c, &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq, &
+                amr_finegrid_xi(1,1,0), amr_finegrid_invdxi(1,1,0), &
+                amr_finegrid_xi(1,2,0), amr_finegrid_invdxi(1,2,0), &
+                cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp, &
+                sources_vertex_anu_m(1,1), sources_vertex_snu_m(1,1,1), sources_vertex_anumax(1), &
+                ray_cart_x, ray_cart_y, ray_cart_z, &
+                ray_cart_dirx, ray_cart_diry, ray_cart_dirz, dxy2_r, dz2_r, &
+                ray_dsend, celldxmin, &
+                anu_m(1,ic_m), snu_m(1,1,ic_m), jnu_m(1,1,ic_m), amax_m(ic_m), &
+                ix_c, iy_c, ic_c, intensity(inu0,1))
+        else
+           st_c = radmc_cam_ray_2nd_mlam_spher2d_avx2( &
+                int(amr_grid_nx,c_int), int(amr_grid_ny,c_int), int(nf_c,c_int), &
+                mirror_c, ijnu_c2, do_cdx_c, nojnu0_c, &
+                maxda_c, thresh_val, camera_refine_criterion, rin2_c, cav_dx_c, &
+                amrray_finegrid_rsq(1,0), amrray_finegrid_th(1,1,0), cam_sph_topq, &
+                amr_finegrid_xi(1,1,0), amr_finegrid_invdxi(1,1,0), &
+                amr_finegrid_xi(1,2,0), amr_finegrid_invdxi(1,2,0), &
+                cam_sph_rc, cam_sph_dumr, cam_sph_tht, cam_sph_thp, &
+                sources_vertex_anu_m(1,1), sources_vertex_snu_m(1,1,1), sources_vertex_anumax(1), &
+                ray_cart_x, ray_cart_y, ray_cart_z, &
+                ray_cart_dirx, ray_cart_diry, ray_cart_dirz, dxy2_r, dz2_r, &
+                ray_dsend, celldxmin, &
+                anu_m(1,ic_m), snu_m(1,1,ic_m), snu_m(1,1,ic_m), amax_m(ic_m), &
+                ix_c, iy_c, ic_c, intensity(inu0,1))
+        endif
+        amrray_ix_curr = int(ix_c); amrray_iy_curr = int(iy_c); ray_index = int(ic_c)
+        if(st_c.eq.5_c_int) return
+        if((st_c.eq.2_c_int).or.(st_c.eq.6_c_int)) then
+           arrived = .true.
+           exit
+        endif
+        cycle
+     endif
      !
      ! Back up the current position
      !
@@ -1419,15 +2682,68 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            ! We use cartesian coordinates
            !
-           call amrray_find_next_location_cart(ray_dsend,            &
-                ray_cart_x,ray_cart_y,ray_cart_z,                    &
-                ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
-                ray_index,ray_indexnext,ray_ds,arrived,              &
-                levelnext=levelnext)
+           if(is_cart_reg_c .and. (ray_index.gt.0)) then
+              if(has_sph_c) then
+                 no_sph_c = (amrray_spheres_sphidx(ray_index).eq.0)
+              else
+                 no_sph_c = .true.
+              endif
+              if(no_sph_c) then
+                 call amrray_step_cart_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                        &
+                      invdx_r,invdy_r,invdz_r,ray_index,ray_indexnext,ray_ds,arrived)
+                 if(ray_indexnext.gt.0) then
+                    levelnext = 0
+                 else
+                    levelnext = -1
+                 endif
+              else
+                 call amrray_find_next_location_cart(ray_dsend,            &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived,              &
+                      levelnext=levelnext,skip_ptr=skip_ptr_c)
+              endif
+           elseif(is_cart_flat_c .and. (ray_index.gt.0) .and. (ray_index.le.amrray_leaf_nmax)) then
+              if(has_sph_c) then
+                 no_sph_c = (amrray_spheres_sphidx(ray_index).eq.0)
+              else
+                 no_sph_c = .true.
+              endif
+              if(no_sph_c) then
+                 call amrray_step_cart_amr_flat(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,                             &
+                      invdx_r,invdy_r,invdz_r,ray_index,ray_indexnext,ray_ds,arrived,        &
+                      skip_ptr_c,levelnext)
+              else
+                 call amrray_find_next_location_cart(ray_dsend,            &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived,              &
+                      levelnext=levelnext,skip_ptr=skip_ptr_c)
+              endif
+           else
+              call amrray_find_next_location_cart(ray_dsend,            &
+                   ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                   ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                   ray_index,ray_indexnext,ray_ds,arrived,              &
+                   levelnext=levelnext,skip_ptr=skip_ptr_c)
+           endif
            !
            ! Check if this cell is the smallest so far
            !
-           deepestlevel = max(deepestlevel,levelnext)
+           if(do_celldxmin) then
+              if(levelnext.gt.deepestlevel) then
+                 deepestlevel = levelnext
+                 if(do_early_abort) then
+                    celldxmin = dx_base / dble(ishft(1,deepestlevel))
+                    if(thresh_val.gt.celldxmin*camera_refine_criterion) return
+                 endif
+              elseif(do_early_abort.and.(ray_indexnext.gt.0)) then
+                 celldxmin = dx_base / dble(ishft(1,deepestlevel))
+                 if(thresh_val.gt.celldxmin*camera_refine_criterion) return
+              endif
+           endif
            !
            ! If we went through one of the boundaries of the
            ! domain, we might need to implement the thermal
@@ -1482,25 +2798,56 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            !
            ! We use spherical coordinates
            !
-           if((camera_maxdphi.le.0.d0).or.((.not.camera_secondorder).and. &
-                (.not.dust_2daniso))) then
-              !
-              ! If camera_maxdphi is not set to a positive value, then
-              ! do not cut segments (always go from one cell wall to the
-              ! next in one segment). 
-              !
-              ! Same is true if first order integration is used, and the 2-D
-              ! anisotropic scattering mode is not used. 
-              !
+           if(is_spher_2d_c .and. (ray_index.gt.0)) then
+              if(has_sph_c) then
+                 no_sph_c = (amrray_spheres_sphidx(ray_index).eq.0)
+              else
+                 no_sph_c = .true.
+              endif
+              if(no_sph_c) then
+                 call amrray_step_spher_2d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,dxy2_r,dz2_r,              &
+                      ray_index,ray_indexnext,ray_ds,arrived,use_maxda_c,camera_maxdphi)
+              elseif(.not.use_maxda_c) then
+                 call amrray_find_next_location_spher(ray_dsend,           &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived)
+              else
+                 call amrray_find_next_location_spher(ray_dsend,           &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived,              &
+                      maxdeltasina=camera_maxdphi)
+              endif
+           elseif(is_spher_3d_c .and. (ray_index.gt.0)) then
+              if(has_sph_c) then
+                 no_sph_c = (amrray_spheres_sphidx(ray_index).eq.0)
+              else
+                 no_sph_c = .true.
+              endif
+              if(no_sph_c) then
+                 call amrray_step_spher_3d_reg(ray_dsend,ray_cart_x,ray_cart_y,ray_cart_z, &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,dxy2_r,dz2_r,              &
+                      ray_index,ray_indexnext,ray_ds,arrived,use_maxda_c,camera_maxdphi)
+              elseif(.not.use_maxda_c) then
+                 call amrray_find_next_location_spher(ray_dsend,           &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived)
+              else
+                 call amrray_find_next_location_spher(ray_dsend,           &
+                      ray_cart_x,ray_cart_y,ray_cart_z,                    &
+                      ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
+                      ray_index,ray_indexnext,ray_ds,arrived,              &
+                      maxdeltasina=camera_maxdphi)
+              endif
+           elseif(.not.use_maxda_c) then
               call amrray_find_next_location_spher(ray_dsend,           &
                    ray_cart_x,ray_cart_y,ray_cart_z,                    &
                    ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
                    ray_index,ray_indexnext,ray_ds,arrived)
            else
-              !
-              ! The case when we want to prevent too strong jumps
-              ! in the angle of the ray wrt the origin
-              !
               call amrray_find_next_location_spher(ray_dsend,           &
                    ray_cart_x,ray_cart_y,ray_cart_z,                    &
                    ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
@@ -1521,13 +2868,18 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            ! Note: We approximate sin(theta)=theta for theta<pi/2
            !       and pi-theta for theta>pi/2
            !
+           if(do_celldxmin) then
            if(ray_indexnext.gt.0) then
               if(amr_tree_present) then
                  !
                  ! We get our information about the cell dimensions 
                  ! from the AMR tree
                  !
-                 b => amr_index_to_leaf(ray_indexnext)%link
+                 if(associated(amrray_nextcell)) then
+                    b => amrray_nextcell
+                 else
+                    b => amr_index_to_leaf(ray_indexnext)%link
+                 endif
                  if(.not.associated(b)) stop 7130
                  !
                  ! Get the cell walls and centers
@@ -1540,9 +2892,11 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
               else
                  !
                  ! We get our information about the cell dimensions
-                 ! from the regular grid 
+                 ! from the regular grid (reuse amrray_ix_next from step routine)
                  !
-                 call amr_regular_get_ixyz(ray_indexnext,amrray_ix_next,amrray_iy_next,amrray_iz_next)
+                 if(amrray_ix_next.le.0) then
+                    call amr_regular_get_ixyz(ray_indexnext,amrray_ix_next,amrray_iy_next,amrray_iz_next)
+                 endif
                  if(amrray_ix_next.le.0) stop 7130
                  bxc(1)   = amr_finegrid_xc(amrray_ix_next,1,0)
                  bxc(2)   = amr_finegrid_xc(amrray_iy_next,2,0)
@@ -1586,15 +2940,6 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                            ray_cart_dirz*ray_cart_z ) / r
 !              proj = max(proj,camera_min_aspectratio)
               dummy = abs(ray_cart_dirz)
-              !
-              ! Compute estimates (!) of the projection of cell theta-width
-              ! and cell phi-width onto image plane. This is just a simple
-              ! estimation based on the z-component of the direction vector.
-              ! If we view things face-on (ray_cart_dirz=1 or -1) then 
-              ! the theta-size will be subject to projection, while
-              ! if we view things edge-on (ray_cart_dirz=0) then 
-              ! the phi-size will be subject to projection
-              !
               celldxmin = min(celldxmin,max(dumr, &
                    min(dumt,dump,(dummy*dumt+(1.d0-dummy)*dump)*proj)))
            else
@@ -1608,11 +2953,15 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
               dumx  = ray_cart_x - dummy*ray_cart_dirx
               dumy  = ray_cart_y - dummy*ray_cart_diry
               dumz  = ray_cart_z - dummy*ray_cart_dirz
-              dumr  = sqrt(dumx**2+dumy**2+dumz**2)
-              if(dumr.le.amr_grid_xi(1,1)) then
+              dumr  = dumx**2+dumy**2+dumz**2
+              if(dumr.le.amr_grid_xi(1,1)**2) then
                  celldxmin = min(celldxmin,                            &
                       camera_spher_cavity_relres * amr_grid_xi(1,1) )
               endif
+           endif
+           if(do_early_abort) then
+              if(thresh_val.gt.celldxmin*camera_refine_criterion) return
+           endif
            endif
            !
         else
@@ -1620,29 +2969,24 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            stop
         endif
         !
-        ! Set the camera_istar, which is used for treating finite-size
-        ! stars (instead of point source stars)
+        ! Set local istar_loc for finite-size stars (thread-safe)
         !
-        camera_istar = amrray_ispherehit
+        istar_loc = amrray_ispherehit
         !   
      else
         write(stdo,*) 'SORRY: Delaunay or Voronoi grids not yet implemented'
         stop
      endif
      !
-     ! Path length
-     ! 
-     ! ######### CHECK: WHY NOT USE ray_ds from the above routines ??? ########
+     ! Path length ray_ds is already computed by amrray_find_next_location_*
      !
-     ray_ds    = sqrt( (ray_cart_x-ray_prev_x)**2 + (ray_cart_y-ray_prev_y)**2 + (ray_cart_z-ray_prev_z)**2 )
-     !
-     ! Do a simple safet check
-     !
-     if(ray_index.gt.nrcellsmax) stop 6271
+     if(debug_check_all.eq.1) then
+        if(ray_index.gt.nrcellsmax) stop 6271
+     endif
      !
      ! Check if we are/were in a star
      !
-     if(camera_istar.le.0) then
+     if(istar_loc.le.0) then
         !
         ! Normal situation: we are not inside a star (istar=0), or we will
         ! hit the star but are not inside the star yet (istar<0).
@@ -1661,7 +3005,602 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            ! Switch between integration of radiation field and 
            ! integration of the opacity.
            !
-           if((camera_tracemode.eq.1).or.(camera_tracemode.le.-2)) then
+           if(use_vmulti.and.(camera_tracemode.eq.1)) then
+              !
+              ! Batched multi-wavelength 2nd-order & Doppler-catching integration:
+              ! ping-pong buffers avoid per-step copies, and per-chunk Taylor/optically-thick
+              ! dispatch eliminates vector exp() on optically-thin and optically-thick channels.
+              !
+              itmp_m = ip_m; ip_m = ic_m; ic_m = itmp_m
+              if(camera_catch_doppler_line) then
+                 sources_local_doppler_prev       = sources_local_doppler_curr
+                 sources_local_turb_prev          = sources_local_turb_curr
+                 sources_local_temp_prev          = sources_local_temp_curr
+                 sources_local_line_nup_prev(:)   = sources_local_line_nup_curr(:)
+                 sources_local_line_ndown_prev(:) = sources_local_line_ndown_curr(:)
+              endif
+              !
+              ! Fused zero-spill C/AVX2 2nd-order vertex interpolation + RT fast path
+              ! (supports BOTH sources_interpol_jnu=.true. and .false.)
+              !
+              if((.not.camera_catch_doppler_line) .and. (.not.camera_stokesvector) .and. &
+                 (igrid_type.lt.100) .and. (igrid_coord.lt.200) .and. &
+                 (.not.sources_vertex_cont_zero)) then
+                 block
+                    integer :: nv_c, ivts_c(1:8), iv1, iv2, iv3, iv4
+                    integer(c_int) :: ijnu_c
+                    double precision :: ws_c(1:8), w1, w2, w3, w4, vtmp
+                    call sources_eval_vertex_weights(ray_cart_x,ray_cart_y,ray_cart_z, &
+                         (igrid_coord.ge.100),nv_c,ivts_c,ws_c)
+                    if(sources_interpol_jnu) then
+                       ijnu_c = 1_c_int
+                    else
+                       ijnu_c = 0_c_int
+                    endif
+                    if(nv_c.eq.2) then
+                       iv1 = ivts_c(1); iv2 = ivts_c(2)
+                       w1  = ws_c(1);   w2  = ws_c(2)
+                       amax_m(ic_m) = abs(w1)*sources_vertex_anumax(iv1) + abs(w2)*sources_vertex_anumax(iv2)
+                       if(ray_index.eq.0) then
+                          if(sources_interpol_jnu) then
+                             !$OMP SIMD PRIVATE(k_m,vtmp,ac_s)
+                             do k_m=1,nf_c
+                                ac_s              = w1*sources_vertex_anu_m(k_m,iv1)   + w2*sources_vertex_anu_m(k_m,iv2)
+                                vtmp              = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2)
+                                anu_m(k_m,ic_m)   = ac_s
+                                jnu_m(k_m,1,ic_m) = vtmp
+                                snu_m(k_m,1,ic_m) = vtmp / (ac_s + 1.d-99)
+                             enddo
+                          else
+                             !$OMP SIMD
+                             do k_m=1,nf_c
+                                snu_m(k_m,1,ic_m) = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2)
+                                anu_m(k_m,ic_m)   = w1*sources_vertex_anu_m(k_m,iv1)   + w2*sources_vertex_anu_m(k_m,iv2)
+                             enddo
+                          endif
+                       else
+                          half_ds      = 0.5d0 * ray_ds
+                          dtau_max_seg = (amax_m(ip_m) + amax_m(ic_m)) * half_ds
+                          if((.not.sources_interpol_jnu).and.(dtau_max_seg.eq.0.d0)) then
+                             !$OMP SIMD
+                             do k_m=1,nf_c
+                                snu_m(k_m,1,ic_m) = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2)
+                                anu_m(k_m,ic_m)   = 0.d0
+                             enddo
+                          elseif(sources_interpol_jnu) then
+                             call radmc_rt2nd_fused2v_avx2(int(nf_c,c_int), ijnu_c, half_ds, dtau_max_seg, w1, w2, &
+                                  sources_vertex_snu_m(1,1,iv1), sources_vertex_snu_m(1,1,iv2), &
+                                  sources_vertex_anu_m(1,iv1),   sources_vertex_anu_m(1,iv2), &
+                                  snu_m(1,1,ip_m), anu_m(1,ip_m), jnu_m(1,1,ip_m), &
+                                  snu_m(1,1,ic_m), anu_m(1,ic_m), jnu_m(1,1,ic_m), &
+                                  intensity(inu0,1))
+                          else
+                             call radmc_rt2nd_fused2v_avx2(int(nf_c,c_int), ijnu_c, half_ds, dtau_max_seg, w1, w2, &
+                                  sources_vertex_snu_m(1,1,iv1), sources_vertex_snu_m(1,1,iv2), &
+                                  sources_vertex_anu_m(1,iv1),   sources_vertex_anu_m(1,iv2), &
+                                  snu_m(1,1,ip_m), anu_m(1,ip_m), snu_m(1,1,ip_m), &
+                                  snu_m(1,1,ic_m), anu_m(1,ic_m), snu_m(1,1,ic_m), &
+                                  intensity(inu0,1))
+                          endif
+                       endif
+                       goto 2099
+                    elseif(nv_c.eq.4) then
+                       iv1 = ivts_c(1); iv2 = ivts_c(2); iv3 = ivts_c(3); iv4 = ivts_c(4)
+                       w1  = ws_c(1);   w2  = ws_c(2);   w3  = ws_c(3);   w4  = ws_c(4)
+                       amax_m(ic_m) = abs(w1)*sources_vertex_anumax(iv1) + abs(w2)*sources_vertex_anumax(iv2) + &
+                                      abs(w3)*sources_vertex_anumax(iv3) + abs(w4)*sources_vertex_anumax(iv4)
+                       if(ray_index.eq.0) then
+                          if(sources_interpol_jnu) then
+                             !$OMP SIMD PRIVATE(k_m,vtmp,ac_s)
+                             do k_m=1,nf_c
+                                ac_s              = w1*sources_vertex_anu_m(k_m,iv1)   + w2*sources_vertex_anu_m(k_m,iv2)   + &
+                                                    w3*sources_vertex_anu_m(k_m,iv3)   + w4*sources_vertex_anu_m(k_m,iv4)
+                                vtmp              = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2) + &
+                                                    w3*sources_vertex_snu_m(k_m,1,iv3) + w4*sources_vertex_snu_m(k_m,1,iv4)
+                                anu_m(k_m,ic_m)   = ac_s
+                                jnu_m(k_m,1,ic_m) = vtmp
+                                snu_m(k_m,1,ic_m) = vtmp / (ac_s + 1.d-99)
+                             enddo
+                          else
+                             !$OMP SIMD
+                             do k_m=1,nf_c
+                                snu_m(k_m,1,ic_m) = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2) + &
+                                                    w3*sources_vertex_snu_m(k_m,1,iv3) + w4*sources_vertex_snu_m(k_m,1,iv4)
+                                anu_m(k_m,ic_m)   = w1*sources_vertex_anu_m(k_m,iv1)   + w2*sources_vertex_anu_m(k_m,iv2)   + &
+                                                    w3*sources_vertex_anu_m(k_m,iv3)   + w4*sources_vertex_anu_m(k_m,iv4)
+                             enddo
+                          endif
+                       else
+                          half_ds      = 0.5d0 * ray_ds
+                          dtau_max_seg = (amax_m(ip_m) + amax_m(ic_m)) * half_ds
+                          if((.not.sources_interpol_jnu).and.(dtau_max_seg.eq.0.d0)) then
+                             !$OMP SIMD
+                             do k_m=1,nf_c
+                                snu_m(k_m,1,ic_m) = w1*sources_vertex_snu_m(k_m,1,iv1) + w2*sources_vertex_snu_m(k_m,1,iv2) + &
+                                                    w3*sources_vertex_snu_m(k_m,1,iv3) + w4*sources_vertex_snu_m(k_m,1,iv4)
+                                anu_m(k_m,ic_m)   = 0.d0
+                             enddo
+                          elseif(sources_interpol_jnu) then
+                             call radmc_rt2nd_fused4v_avx2(int(nf_c,c_int), ijnu_c, half_ds, dtau_max_seg, w1, w2, w3, w4, &
+                                  sources_vertex_snu_m(1,1,iv1), sources_vertex_snu_m(1,1,iv2), &
+                                  sources_vertex_snu_m(1,1,iv3), sources_vertex_snu_m(1,1,iv4), &
+                                  sources_vertex_anu_m(1,iv1),   sources_vertex_anu_m(1,iv2), &
+                                  sources_vertex_anu_m(1,iv3),   sources_vertex_anu_m(1,iv4), &
+                                  snu_m(1,1,ip_m), anu_m(1,ip_m), jnu_m(1,1,ip_m), &
+                                  snu_m(1,1,ic_m), anu_m(1,ic_m), jnu_m(1,1,ic_m), &
+                                  intensity(inu0,1))
+                          else
+                             call radmc_rt2nd_fused4v_avx2(int(nf_c,c_int), ijnu_c, half_ds, dtau_max_seg, w1, w2, w3, w4, &
+                                  sources_vertex_snu_m(1,1,iv1), sources_vertex_snu_m(1,1,iv2), &
+                                  sources_vertex_snu_m(1,1,iv3), sources_vertex_snu_m(1,1,iv4), &
+                                  sources_vertex_anu_m(1,iv1),   sources_vertex_anu_m(1,iv2), &
+                                  sources_vertex_anu_m(1,iv3),   sources_vertex_anu_m(1,iv4), &
+                                  snu_m(1,1,ip_m), anu_m(1,ip_m), snu_m(1,1,ip_m), &
+                                  snu_m(1,1,ic_m), anu_m(1,ic_m), snu_m(1,1,ic_m), &
+                                  intensity(inu0,1))
+                          endif
+                       endif
+                       goto 2099
+                    endif
+                 end block
+              endif
+              !
+              if(igrid_type.lt.100) then
+                 if(igrid_coord.lt.200) then
+                    call sources_find_srcalp_interpol_multi( &
+                         ray_cart_x,ray_cart_y,ray_cart_z,   &
+                         (igrid_coord.ge.100),nf_c,          &
+                         snu_m(:,:,ic_m),anu_m(:,ic_m),camera_stokesvector,amax_m(ic_m))
+                 else
+                    stop 498
+                 endif
+              else
+                 stop 499
+              endif
+              !
+              if(need_jnu_m.and.(.not.sources_vertex_cont_zero)) then
+                 if(sources_interpol_jnu) then
+                    if(camera_stokesvector) then
+                       do k_m=1,nf_c
+                          jnu_m(k_m,1:4,ic_m) = snu_m(k_m,1:4,ic_m)
+                          snu_m(k_m,1:4,ic_m) = jnu_m(k_m,1:4,ic_m) / (anu_m(k_m,ic_m) + 1d-99)
+                       enddo
+                    else
+                       !$OMP SIMD
+                       do k_m=1,nf_c
+                          jnu_m(k_m,1,ic_m) = snu_m(k_m,1,ic_m)
+                          snu_m(k_m,1,ic_m) = jnu_m(k_m,1,ic_m) / (anu_m(k_m,ic_m) + 1d-99)
+                       enddo
+                    endif
+                 else
+                    if(camera_stokesvector) then
+                       do k_m=1,nf_c
+                          jnu_m(k_m,1:4,ic_m) = snu_m(k_m,1:4,ic_m) * (anu_m(k_m,ic_m) + 1d-99)
+                       enddo
+                    else
+                       !$OMP SIMD
+                       do k_m=1,nf_c
+                          jnu_m(k_m,1,ic_m) = snu_m(k_m,1,ic_m) * (anu_m(k_m,ic_m) + 1d-99)
+                       enddo
+                    endif
+                 endif
+              endif
+              !
+              if(ray_index.eq.0) then
+                 if(camera_catch_doppler_line) then
+                    ln_anu_m(1:nf_c,ic_m) = ln_anu_m(1:nf_c,ip_m)
+                    ln_jnu_m(1:nf_c,ic_m) = ln_jnu_m(1:nf_c,ip_m)
+                 endif
+              else
+                 half_ds = 0.5d0 * ray_ds
+                 if(camera_catch_doppler_line) then
+                    call lines_jnu_anu_from_nup_ndown_multi(sources_vertex_lines_nractivetot, &
+                         sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:),     &
+                         sources_local_doppler_curr,sources_local_turb_curr,                  &
+                         sources_local_temp_curr,nf_c,camera_frequencies(inu0:inu1),          &
+                         ln_anu_m(:,ic_m),ln_jnu_m(:,ic_m))
+                    !
+                    nsteps_m(1:nf_c) = 0
+                    any_jump = .false.
+                    do ispec=1,lines_nr_species
+                       if(active_nrlines(ispec).le.0) cycle
+                       temp   = min(sources_local_temp_curr, sources_local_temp_prev)
+                       duc    = (min(sources_local_turb_curr, sources_local_turb_prev) + &
+                                 sqrt(2*kk*temp/lines_umass(ispec))) / cc
+                       margin = duc * lines_widthmargin
+                       resol  = duc * camera_catch_doppler_resolution
+                       do ilactive=1,active_nrlines(ispec)
+                          iline    = active_lines(ilactive,ispec)
+                          nu0      = lines_nu0(iline,ispec)
+                          nu0_prev = nu0 * (1.d0 + sources_local_doppler_prev)
+                          nu0_curr = nu0 * (1.d0 + sources_local_doppler_curr)
+                          dnu_j    = abs(nu0_curr - nu0_prev)
+                          if(dnu_j.le.0.d0) cycle
+                          nu_lo    = min(nu0_prev, nu0_curr)
+                          nu_hi    = max(nu0_prev, nu0_curr)
+                          do k_m=1,nf_c
+                             nu = camera_frequencies(inu0+k_m-1)
+                             if((dnu_j.gt.resol*nu).and. &
+                                (nu_hi.gt.nu*(1.d0-margin)).and. &
+                                (nu_lo.lt.nu*(1.d0+margin))) then
+                                nstp = dnu_j / (resol*nu + 1.d-99) + 1.d0
+                                if(nstp.gt.10000) then
+                                   write(stdo,*) 'ERROR during Doppler-catching of lines:'
+                                   write(stdo,*) '      Local line width is so small that '
+                                   write(stdo,*) '      I require more than 10000 refinement'
+                                   write(stdo,*) '      steps in a single cell! This is'
+                                   write(stdo,*) '      suspicious, so I stop.'
+                                   write(stdo,*) '      nu       = ',nu
+                                   write(stdo,*) '      nu0_line = ',nu0
+                                   write(stdo,*) '      du/c     = ',duc
+                                   write(stdo,*) '      nstp     = ',nstp
+                                   stop
+                                endif
+                                if(int(nstp).gt.nsteps_m(k_m)) then
+                                   nsteps_m(k_m) = int(nstp)
+                                   any_jump      = .true.
+                                endif
+                             endif
+                          enddo
+                       enddo
+                    enddo
+                    !
+                    if(.not.any_jump) then
+                       if(.not.camera_stokesvector) then
+                          !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,jp_s,jc_s,sp_s,sc_s,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
+                          do k_m=1,nf_c
+                             inu    = inu0 + k_m - 1
+                             ap_s   = anu_m(k_m,ip_m) + ln_anu_m(k_m,ip_m)
+                             ac_s   = anu_m(k_m,ic_m) + ln_anu_m(k_m,ic_m)
+                             jp_s   = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
+                             jc_s   = jnu_m(k_m,1,ic_m) + ln_jnu_m(k_m,ic_m)
+                             dtau1  = (ap_s + ac_s) * half_ds
+                             tmax_s = (jp_s + jc_s) * half_ds
+                             xp     = exp(-min(dtau1, 709.d0))
+                             e0     = 1.d0 - xp
+                             e1     = dtau1 - e0
+                             bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                             ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                             xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
+                             sp_s   = jp_s / (ap_s + 1.d-99)
+                             sc_s   = jc_s / (ac_s + 1.d-99)
+                             qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
+                             qdr_s  = min(qdr_s, tmax_s)
+                             intensity(inu,1) = xp * intensity(inu,1) + qdr_s
+                          enddo
+                       else
+                          do k_m=1,nf_c
+                             inu     = inu0 + k_m - 1
+                             ap      = anu_m(k_m,ip_m) + ln_anu_m(k_m,ip_m)
+                             ac      = anu_m(k_m,ic_m) + ln_anu_m(k_m,ic_m)
+                             jp(1)   = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
+                             jc(1)   = jnu_m(k_m,1,ic_m) + ln_jnu_m(k_m,ic_m)
+                             jp(2:4) = jnu_m(k_m,2:4,ip_m)
+                             jc(2:4) = jnu_m(k_m,2:4,ic_m)
+                             sp(1:4) = jp(1:4) / (ap + 1.d-99)
+                             sc(1:4) = jc(1:4) / (ac + 1.d-99)
+                             dtau1   = (ap + ac) * half_ds
+                             theomax(1:4) = (jp(1:4) + jc(1:4)) * half_ds
+                             if(dtau1.gt.1.d-6) then
+                                xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
+                                bx = e1 / dtau1; ax = e0 - bx
+                             else
+                                ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
+                             endif
+                             if(dtau1.gt.1e-9) then
+                                qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
+                             else
+                                qdr(1:4) = theomax(1:4)
+                             endif
+                             if(qdr(1).gt.theomax(1)) then
+                                thscale = theomax(1)/qdr(1)
+                                qdr(1:4) = qdr(1:4) * thscale
+                             endif
+                             qdr(2) = min(qdr(2),theomax(2))
+                             qdr(3) = min(qdr(3),theomax(3))
+                             qdr(4) = min(qdr(4),theomax(4))
+                             intensity(inu,1:4) = xp * intensity(inu,1:4) + qdr(1:4)
+                          enddo
+                       endif
+                    else
+                       sources_local_line_nup_end(:)   = sources_local_line_nup_curr(:)
+                       sources_local_line_ndown_end(:) = sources_local_line_ndown_curr(:)
+                       sources_local_doppler_end       = sources_local_doppler_curr
+                       sources_local_turb_end          = sources_local_turb_curr
+                       sources_local_temp_end          = sources_local_temp_curr
+                       do k_m=1,nf_c
+                          inu    = inu0 + k_m - 1
+                          nsteps = nsteps_m(k_m)
+                          if(nsteps.eq.0) then
+                             ap    = anu_m(k_m,ip_m) + ln_anu_m(k_m,ip_m)
+                             ac    = anu_m(k_m,ic_m) + ln_anu_m(k_m,ic_m)
+                             jp(1) = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
+                             jc(1) = jnu_m(k_m,1,ic_m) + ln_jnu_m(k_m,ic_m)
+                             dtau1 = (ap + ac) * half_ds
+                             if(dtau1.gt.1.d-6) then
+                                xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
+                                bx = e1 / dtau1; ax = e0 - bx
+                             else
+                                ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
+                             endif
+                             if(camera_stokesvector) then
+                                jp(2:4) = jnu_m(k_m,2:4,ip_m); jc(2:4) = jnu_m(k_m,2:4,ic_m)
+                                sp(1:4) = jp(1:4)/(ap+1.d-99); sc(1:4) = jc(1:4)/(ac+1.d-99)
+                                theomax(1:4) = (jp(1:4) + jc(1:4)) * half_ds
+                                if(dtau1.gt.1e-9) then
+                                   qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
+                                else
+                                   qdr(1:4) = theomax(1:4)
+                                endif
+                                if(qdr(1).gt.theomax(1)) then
+                                   thscale = theomax(1)/qdr(1)
+                                   qdr(1:4) = qdr(1:4) * thscale
+                                endif
+                                qdr(2) = min(qdr(2),theomax(2))
+                                qdr(3) = min(qdr(3),theomax(3))
+                                qdr(4) = min(qdr(4),theomax(4))
+                                intensity(inu,1:4) = xp * intensity(inu,1:4) + qdr(1:4)
+                             else
+                                sp(1) = jp(1)/(ap+1.d-99); sc(1) = jc(1)/(ac+1.d-99)
+                                theomax(1) = (jp(1) + jc(1)) * half_ds
+                                if(dtau1.gt.1e-9) then
+                                   qdr(1) = ax * sp(1) + bx * sc(1)
+                                else
+                                   qdr(1) = theomax(1)
+                                endif
+                                qdr(1) = min(qdr(1),theomax(1))
+                                intensity(inu,1) = xp * intensity(inu,1) + qdr(1)
+                             endif
+                          else
+                             ap    = anu_m(k_m,ip_m) + ln_anu_m(k_m,ip_m)
+                             jp(1) = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
+                             if(camera_stokesvector) then
+                                jp(2:4) = jnu_m(k_m,2:4,ip_m)
+                                sp(1:4) = jp(1:4) / (ap + 1.d-99)
+                             else
+                                sp(1)   = jp(1) / (ap + 1.d-99)
+                             endif
+                             do istep=1,nsteps
+                                eps  = (istep*1.d0)/nsteps
+                                eps1 = 1.d0 - eps
+                                sources_local_line_nup_curr(:)   = eps1*sources_local_line_nup_prev(:)   + eps*sources_local_line_nup_end(:)
+                                sources_local_line_ndown_curr(:) = eps1*sources_local_line_ndown_prev(:) + eps*sources_local_line_ndown_end(:)
+                                sources_local_doppler_curr       = eps1*sources_local_doppler_prev       + eps*sources_local_doppler_end
+                                sources_local_turb_curr          = eps1*sources_local_turb_prev          + eps*sources_local_turb_end
+                                sources_local_temp_curr          = eps1*sources_local_temp_prev          + eps*sources_local_temp_end
+                                call lines_jnu_anu_from_nup_ndown(sources_vertex_lines_nractivetot, &
+                                     sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:), &
+                                     sources_local_doppler_curr,sources_local_turb_curr,            &
+                                     sources_local_temp_curr,camera_frequencies(inu),               &
+                                     ln_anu_curr,ln_jnu_curr)
+                                ac    = eps1*anu_m(k_m,ip_m)    + eps*anu_m(k_m,ic_m)    + ln_anu_curr
+                                jc(1) = eps1*jnu_m(k_m,1,ip_m)  + eps*jnu_m(k_m,1,ic_m)  + ln_jnu_curr
+                                if(camera_stokesvector) then
+                                   jc(2:4) = eps1*jnu_m(k_m,2:4,ip_m) + eps*jnu_m(k_m,2:4,ic_m)
+                                   sc(1:4) = jc(1:4)/(ac+1.d-99)
+                                else
+                                   sc(1)   = jc(1)/(ac+1.d-99)
+                                endif
+                                dtau1 = (ap + ac) * half_ds / nsteps
+                                if(dtau1.gt.1.d-6) then
+                                   xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
+                                   bx = e1 / dtau1; ax = e0 - bx
+                                else
+                                   ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
+                                endif
+                                if(camera_stokesvector) then
+                                   theomax(1:4) = (jp(1:4) + jc(1:4)) * half_ds / nsteps
+                                   if(dtau1.gt.1e-9) then
+                                      qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
+                                   else
+                                      qdr(1:4) = theomax(1:4)
+                                   endif
+                                   if(qdr(1).gt.theomax(1)) then
+                                      thscale = theomax(1)/qdr(1)
+                                      qdr(1:4) = qdr(1:4) * thscale
+                                   endif
+                                   qdr(2) = min(qdr(2),theomax(2))
+                                   qdr(3) = min(qdr(3),theomax(3))
+                                   qdr(4) = min(qdr(4),theomax(4))
+                                   intensity(inu,1:4) = xp * intensity(inu,1:4) + qdr(1:4)
+                                   ap = ac; jp(1:4) = jc(1:4); sp(1:4) = sc(1:4)
+                                else
+                                   theomax(1) = (jp(1) + jc(1)) * half_ds / nsteps
+                                   if(dtau1.gt.1e-9) then
+                                      qdr(1) = ax * sp(1) + bx * sc(1)
+                                   else
+                                      qdr(1) = theomax(1)
+                                   endif
+                                   qdr(1) = min(qdr(1),theomax(1))
+                                   intensity(inu,1) = xp * intensity(inu,1) + qdr(1)
+                                   ap = ac; jp(1) = jc(1); sp(1) = sc(1)
+                                endif
+                             enddo
+                          endif
+                       enddo
+                       sources_local_line_nup_curr(:)   = sources_local_line_nup_end(:)
+                       sources_local_line_ndown_curr(:) = sources_local_line_ndown_end(:)
+                       sources_local_doppler_curr       = sources_local_doppler_end
+                       sources_local_turb_curr          = sources_local_turb_end
+                       sources_local_temp_curr          = sources_local_temp_end
+                    endif
+                 else
+                    ! Multi-wavelength normal 2nd-order integration (no Doppler catching)
+                    dtau_max_seg = (amax_m(ip_m) + amax_m(ic_m)) * half_ds
+                    if(.not.camera_stokesvector) then
+                       if((.not.need_jnu_m).and.(dtau_max_seg.eq.0.d0)) then
+                          ! Zero opacity at both segment endpoints: intensity is unchanged
+                       elseif((.not.need_jnu_m).and.(dtau_max_seg.le.1.d-6)) then
+                          !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,qdr_s)
+                          do k_m=1,nf_c
+                             inu    = inu0 + k_m - 1
+                             ap_s   = anu_m(k_m,ip_m)
+                             ac_s   = anu_m(k_m,ic_m)
+                             sp_s   = snu_m(k_m,1,ip_m)
+                             sc_s   = snu_m(k_m,1,ic_m)
+                             dtau1  = (ap_s + ac_s) * half_ds
+                             tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                             qdr_s  = merge(0.5d0*dtau1*(sp_s + sc_s), tmax_s, dtau1.gt.1.d-9)
+                             qdr_s  = min(qdr_s, tmax_s)
+                             intensity(inu,1) = (1.d0 - dtau1) * intensity(inu,1) + qdr_s
+                          enddo
+                       elseif((.not.need_jnu_m).and.(dtau_max_seg.le.1.d-3)) then
+                          !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,bx,ax,xp,qdr_s)
+                          do k_m=1,nf_c
+                             inu    = inu0 + k_m - 1
+                             ap_s   = anu_m(k_m,ip_m)
+                             ac_s   = anu_m(k_m,ic_m)
+                             sp_s   = snu_m(k_m,1,ip_m)
+                             sc_s   = snu_m(k_m,1,ic_m)
+                             dtau1  = (ap_s + ac_s) * half_ds
+                             tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                             bx     = dtau1 * (0.5d0 - dtau1*(0.16666666666666666d0 - dtau1*(0.041666666666666664d0 - &
+                                      dtau1*(0.0083333333333333332d0 - dtau1*0.0013888888888888889d0))))
+                             ax     = dtau1 * (0.5d0 - dtau1*(0.33333333333333331d0 - dtau1*(0.125d0 - &
+                                      dtau1*(0.033333333333333333d0 - dtau1*0.0069444444444444441d0))))
+                             xp     = 1.d0 - (ax + bx)
+                             bx     = merge(bx, 0.5d0*dtau1, dtau1.gt.1.d-6)
+                             ax     = merge(ax, 0.5d0*dtau1, dtau1.gt.1.d-6)
+                             xp     = merge(xp, 1.d0 - dtau1, dtau1.gt.1.d-6)
+                             qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
+                             qdr_s  = min(qdr_s, tmax_s)
+                             intensity(inu,1) = xp * intensity(inu,1) + qdr_s
+                          enddo
+                       elseif(.not.need_jnu_m) then
+                          do k0_m=1,nf_c,16
+                             k1_m = min(k0_m+15, nf_c)
+                             dtau_blk     = 0.d0
+                             dtau_min_blk = 1.d300
+                             !$OMP SIMD REDUCTION(max:dtau_blk) REDUCTION(min:dtau_min_blk) PRIVATE(k_m,dtau1)
+                             do k_m=k0_m,k1_m
+                                dtau1        = anu_m(k_m,ip_m) + anu_m(k_m,ic_m)
+                                dtau_blk     = max(dtau_blk, dtau1)
+                                dtau_min_blk = min(dtau_min_blk, dtau1)
+                             enddo
+                             dtau_blk     = dtau_blk     * half_ds
+                             dtau_min_blk = dtau_min_blk * half_ds
+                             if(dtau_blk.eq.0.d0) then
+                                cycle
+                             elseif(dtau_blk.le.1.d-6) then
+                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,qdr_s)
+                                do k_m=k0_m,k1_m
+                                   inu    = inu0 + k_m - 1
+                                   ap_s   = anu_m(k_m,ip_m)
+                                   ac_s   = anu_m(k_m,ic_m)
+                                   sp_s   = snu_m(k_m,1,ip_m)
+                                   sc_s   = snu_m(k_m,1,ic_m)
+                                   dtau1  = (ap_s + ac_s) * half_ds
+                                   tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                                   qdr_s  = merge(0.5d0*dtau1*(sp_s + sc_s), tmax_s, dtau1.gt.1.d-9)
+                                   qdr_s  = min(qdr_s, tmax_s)
+                                   intensity(inu,1) = (1.d0 - dtau1) * intensity(inu,1) + qdr_s
+                                enddo
+                             elseif(dtau_blk.le.1.d-3) then
+                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,bx,ax,xp,qdr_s)
+                                do k_m=k0_m,k1_m
+                                   inu    = inu0 + k_m - 1
+                                   ap_s   = anu_m(k_m,ip_m)
+                                   ac_s   = anu_m(k_m,ic_m)
+                                   sp_s   = snu_m(k_m,1,ip_m)
+                                   sc_s   = snu_m(k_m,1,ic_m)
+                                   dtau1  = (ap_s + ac_s) * half_ds
+                                   tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                                   bx     = dtau1 * (0.5d0 - dtau1*(0.16666666666666666d0 - dtau1*(0.041666666666666664d0 - &
+                                            dtau1*(0.0083333333333333332d0 - dtau1*0.0013888888888888889d0))))
+                                   ax     = dtau1 * (0.5d0 - dtau1*(0.33333333333333331d0 - dtau1*(0.125d0 - &
+                                            dtau1*(0.033333333333333333d0 - dtau1*0.0069444444444444441d0))))
+                                   xp     = 1.d0 - (ax + bx)
+                                   bx     = merge(bx, 0.5d0*dtau1, dtau1.gt.1.d-6)
+                                   ax     = merge(ax, 0.5d0*dtau1, dtau1.gt.1.d-6)
+                                   xp     = merge(xp, 1.d0 - dtau1, dtau1.gt.1.d-6)
+                                   qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
+                                   qdr_s  = min(qdr_s, tmax_s)
+                                   intensity(inu,1) = xp * intensity(inu,1) + qdr_s
+                                enddo
+                             elseif(dtau_min_blk.gt.710.d0) then
+                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,ax,bx,qdr_s)
+                                do k_m=k0_m,k1_m
+                                   inu    = inu0 + k_m - 1
+                                   ap_s   = anu_m(k_m,ip_m)
+                                   ac_s   = anu_m(k_m,ic_m)
+                                   sp_s   = snu_m(k_m,1,ip_m)
+                                   sc_s   = snu_m(k_m,1,ic_m)
+                                   dtau1  = (ap_s + ac_s) * half_ds
+                                   tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                                   bx     = (dtau1 - 1.d0) / dtau1
+                                   ax     = 1.d0 - bx
+                                   qdr_s  = min(ax*sp_s + bx*sc_s, tmax_s)
+                                   intensity(inu,1) = qdr_s
+                                enddo
+                             else
+                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
+                                do k_m=k0_m,k1_m
+                                   inu    = inu0 + k_m - 1
+                                   ap_s   = anu_m(k_m,ip_m)
+                                   ac_s   = anu_m(k_m,ic_m)
+                                   sp_s   = snu_m(k_m,1,ip_m)
+                                   sc_s   = snu_m(k_m,1,ic_m)
+                                   dtau1  = (ap_s + ac_s) * half_ds
+                                   tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
+                                   xp     = exp(-min(dtau1, 709.d0))
+                                   e0     = 1.d0 - xp
+                                   e1     = dtau1 - e0
+                                   bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                                   ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                                   xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
+                                   qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
+                                   qdr_s  = min(qdr_s, tmax_s)
+                                   intensity(inu,1) = xp * intensity(inu,1) + qdr_s
+                                enddo
+                             endif
+                          enddo
+                       else
+                          !$OMP SIMD PRIVATE(k_m,inu,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
+                          do k_m=1,nf_c
+                             inu    = inu0 + k_m - 1
+                             dtau1  = (anu_m(k_m,ip_m) + anu_m(k_m,ic_m)) * half_ds
+                             tmax_s = (jnu_m(k_m,1,ip_m) + jnu_m(k_m,1,ic_m)) * half_ds
+                             xp     = exp(-min(dtau1, 709.d0))
+                             e0     = 1.d0 - xp
+                             e1     = dtau1 - e0
+                             bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                             ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
+                             xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
+                             qdr_s  = merge(ax*snu_m(k_m,1,ip_m) + bx*snu_m(k_m,1,ic_m), tmax_s, dtau1.gt.1.d-9)
+                             qdr_s  = min(qdr_s, tmax_s)
+                             intensity(inu,1) = xp * intensity(inu,1) + qdr_s
+                          enddo
+                       endif
+                    else
+                       do k_m=1,nf_c
+                          inu          = inu0 + k_m - 1
+                          dtau1        = (anu_m(k_m,ip_m) + anu_m(k_m,ic_m)) * half_ds
+                          theomax(1:4) = (jnu_m(k_m,1:4,ip_m) + jnu_m(k_m,1:4,ic_m)) * half_ds
+                          if(dtau1.gt.1.d-6) then
+                             xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
+                             bx = e1 / dtau1; ax = e0 - bx
+                          else
+                             ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
+                          endif
+                          if(dtau1.gt.1e-9) then
+                             qdr(1:4) = ax * snu_m(k_m,1:4,ip_m) + bx * snu_m(k_m,1:4,ic_m)
+                          else
+                             qdr(1:4) = theomax(1:4)
+                          endif
+                          if(qdr(1).gt.theomax(1)) then
+                             thscale  = theomax(1)/qdr(1)
+                             qdr(1:4) = qdr(1:4) * thscale
+                          endif
+                          qdr(2) = sign(min(abs(qdr(2)),abs(theomax(2))),theomax(2))
+                          qdr(3) = sign(min(abs(qdr(3)),abs(theomax(3))),theomax(3))
+                          qdr(4) = sign(min(abs(qdr(4)),abs(theomax(4))),theomax(4))
+                          intensity(inu,1:4) = xp * intensity(inu,1:4) + qdr(1:4)
+                       enddo
+                    endif
+                 endif
+              endif
+2099          continue
+           elseif((camera_tracemode.eq.1).or.(camera_tracemode.le.-2)) then
               !
               ! Do formal radiative transfer
               !
@@ -1691,27 +3630,14 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                  sources_local_line_ndown_prev(:) = sources_local_line_ndown_curr(:)
               endif
               !
-              ! Find snu and anu at new crossing
-              !
-              ! NOTE: If sources_interpol_jnu is set, then snu is actually
-              !       j_nu (the emissivity). It will be translated below.
+              ! Find snu and anu at new crossing (selective spherical trig inside sources_find_srcalp_interpol)
               !
               if(igrid_type.lt.100) then 
-                 if(igrid_coord.lt.100) then
-                    !
-                    ! Cartesian
-                    !
+                 if(igrid_coord.lt.200) then
                     call sources_find_srcalp_interpol(      &
                          ray_cart_x,ray_cart_y,ray_cart_z,  &
-                         snu_curr,anu_curr,camera_stokesvector)
-                 elseif(igrid_coord.lt.200) then
-                    !
-                    ! Spherical 
-                    !
-                    call amr_xyz_to_rthphi(ray_cart_x,ray_cart_y,ray_cart_z, &
-                                           r,theta,phi)
-                    call sources_find_srcalp_interpol(    &
-                         r,theta,phi,snu_curr,anu_curr,camera_stokesvector)
+                         snu_curr,anu_curr,camera_stokesvector, &
+                         is_spher=(igrid_coord.ge.100))
                  else
                     stop 498
                  endif
@@ -2410,16 +4336,26 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                        else
                           theomax(1)   = 0.5d0 * ( jnu_prev(1) + jnu_curr(1) ) * ray_ds
                        endif
-                       if(dtau1.gt.1.d-6) then
+                       if(dtau1.le.1.d-6) then
+                          ax = 0.5d0 * dtau1
+                          bx = 0.5d0 * dtau1
+                          xp = 1.d0 - dtau1
+                       elseif(dtau1.le.1.d-3) then
+                          bx = dtau1 * (0.5d0 - dtau1*(0.16666666666666666d0 - dtau1*(0.041666666666666664d0 - &
+                               dtau1*(0.0083333333333333332d0 - dtau1*0.0013888888888888889d0))))
+                          ax = dtau1 * (0.5d0 - dtau1*(0.33333333333333331d0 - dtau1*(0.125d0 - &
+                               dtau1*(0.033333333333333333d0 - dtau1*0.0069444444444444441d0))))
+                          xp = 1.d0 - (ax + bx)
+                       elseif(dtau1.gt.710.d0) then
+                          xp = 0.d0
+                          bx = (dtau1 - 1.d0) / dtau1
+                          ax = 1.d0 - bx
+                       else
                           xp = exp(-dtau1)
                           e0 = 1.d0 - xp
                           e1 = dtau1 - e0
                           bx = e1 / dtau1
                           ax = e0 - bx
-                       else
-                          ax = 0.5d0 * dtau1
-                          bx = 0.5d0 * dtau1
-                          xp = 1.d0 - dtau1 
                        endif
                        if(camera_stokesvector) then
                           if(dtau1.gt.1e-9) then
@@ -2454,9 +4390,11 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
               !
               ! Make 'intensity' the integrated density (column density)
               !
-              do ispec=1,dust_nr_species
-                 intensity(1,1) = intensity(1,1) + sources_dustdens(ispec) * ray_ds
-              enddo
+              if(ray_index.gt.0) then
+                 do ispec=1,dust_nr_species
+                    intensity(1,1) = intensity(1,1) + dustdens(ispec,ray_index) * ray_ds
+                 enddo
+              endif
               !
            else
               write(stdo,*) 'ERROR in camera module:'
@@ -2469,161 +4407,320 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            ! First order integration. Cell-based scheme.
            !
            if(alignment_mode.eq.0) then
+              if(ray_index.gt.0) then
               !
-              ! Get the src and alp values
+              ! Fast path using precomputed cell cache for continuum RT / optical depth
               !
-              call sources_get_src_alp(inu0,inu1,nrfreq,src,alp,camera_stokesvector)
-              !
-              ! Now do the integration of the formal transfer equation
-              !
-              if(camera_tracemode.eq.1) then
-                 !
-                 ! Do formal radiative transfer
-                 !
-                 do inu=inu0,inu1
-                    !
-                    ! Compute the exp(-tau)
-                    !
-                    xp = alp(inu) * ray_ds
-                    if(xp.lt.0.d0) stop 7329
-                    if(xp.gt.1d-4) then
-                       xp  = exp(-xp)
-                       xp1 = 1.d0 - xp
-                    else
-                       xp1 = xp
-                       xp  = exp(-xp)
+              if(use_cache) then
+                 if(camera_tracemode.eq.1) then
+                    xp_max = sources_cache_alpmax(ray_index) * ray_ds
+                    if(xp_max.gt.0.d0) then
+                       if(camera_stokesvector) then
+                          if(nf_c.eq.1) then
+                             xp = xp_max
+                             if(xp.gt.1d-4) then
+                                if(xp.gt.700.d0) then
+                                   ex_v  = 0.d0
+                                   ex1_v = 1.d0
+                                else
+                                   ex_v  = exp(-xp)
+                                   ex1_v = 1.d0 - ex_v
+                                endif
+                             else
+                                ex1_v = xp
+                                ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                             endif
+                             intensity(inu0,1) = ex_v * intensity(inu0,1) + ex1_v * sources_cache_src(1,1,ray_index)
+                             intensity(inu0,2) = ex_v * intensity(inu0,2) + ex1_v * sources_cache_src(1,2,ray_index)
+                             intensity(inu0,3) = ex_v * intensity(inu0,3) + ex1_v * sources_cache_src(1,3,ray_index)
+                             intensity(inu0,4) = ex_v * intensity(inu0,4) + ex1_v * sources_cache_src(1,4,ray_index)
+                          elseif(xp_max.le.1d-4) then
+                             !$OMP SIMD PRIVATE(k_cache,inu,xp,ex_v)
+                             do k_cache=1,nf_c
+                                inu  = inu0 + k_cache - 1
+                                xp   = sources_cache_alp(k_cache,ray_index) * ray_ds
+                                ex_v = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                intensity(inu,1) = ex_v * intensity(inu,1) + xp * sources_cache_src(k_cache,1,ray_index)
+                                intensity(inu,2) = ex_v * intensity(inu,2) + xp * sources_cache_src(k_cache,2,ray_index)
+                                intensity(inu,3) = ex_v * intensity(inu,3) + xp * sources_cache_src(k_cache,3,ray_index)
+                                intensity(inu,4) = ex_v * intensity(inu,4) + xp * sources_cache_src(k_cache,4,ray_index)
+                             enddo
+                          else
+                             !$OMP SIMD PRIVATE(k_cache,inu,xp,ex_v,ex1_v,ex_s)
+                             do k_cache=1,nf_c
+                                inu   = inu0 + k_cache - 1
+                                xp    = sources_cache_alp(k_cache,ray_index) * ray_ds
+                                ex_v  = exp(-min(xp, 709.d0))
+                                ex_v  = merge(0.d0, ex_v, xp.gt.700.d0)
+                                ex1_v = 1.d0 - ex_v
+                                ex_s  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                ex_v  = merge(ex_s, ex_v, xp.le.1d-4)
+                                ex1_v = merge(xp, ex1_v, xp.le.1d-4)
+                                intensity(inu,1) = ex_v * intensity(inu,1) + ex1_v * sources_cache_src(k_cache,1,ray_index)
+                                intensity(inu,2) = ex_v * intensity(inu,2) + ex1_v * sources_cache_src(k_cache,2,ray_index)
+                                intensity(inu,3) = ex_v * intensity(inu,3) + ex1_v * sources_cache_src(k_cache,3,ray_index)
+                                intensity(inu,4) = ex_v * intensity(inu,4) + ex1_v * sources_cache_src(k_cache,4,ray_index)
+                             enddo
+                          endif
+                       else
+                          if(nf_c.eq.1) then
+                             xp = xp_max
+                             if(xp.gt.1d-4) then
+                                if(xp.gt.700.d0) then
+                                   ex_v  = 0.d0
+                                   ex1_v = 1.d0
+                                else
+                                   ex_v  = exp(-xp)
+                                   ex1_v = 1.d0 - ex_v
+                                endif
+                             else
+                                ex1_v = xp
+                                ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                             endif
+                             intensity(inu0,1) = ex_v * intensity(inu0,1) + ex1_v * sources_cache_src(1,1,ray_index)
+                          else
+                             call radmc_rt1st_cached_avx2(int(nf_c,c_int), ray_ds, xp_max, &
+                                  sources_cache_alp(1,ray_index), sources_cache_src(1,1,ray_index), &
+                                  intensity(inu0,1))
+                          endif
+                       endif
                     endif
-                    !
-                    ! Now do the RT, including everything
-                    !
-                    if(camera_stokesvector) then
-                       intensity(inu,1:4) = xp * intensity(inu,1:4) + xp1 * src(inu,1:4)
-                    else
-                       intensity(inu,1)   = xp * intensity(inu,1)   + xp1 * src(inu,1)
-                    endif
-                 enddo
-                 !
-              elseif(camera_tracemode.eq.-1) then
-                 !
-                 ! Simply integrate the dust density
-                 !
-                 ! Make 'intensity' the integrated density (column density)
-                 !
-                 do ispec=1,dust_nr_species
-                    intensity(inu0,1) = intensity(inu0,1) + sources_dustdens(ispec) * ray_ds
-                 enddo
-                 !
-              elseif(camera_tracemode.le.-2) then
-                 !
-                 ! Integration of the optacity and/or finding of the
-                 ! tau=1 surface
-                 !
-                 if(camera_tracemode.eq.-2) then
-                    !
-                    ! Integration of the optacity to obtain the total optical depth
-                    ! along the ray
-                    !
+                 elseif(camera_tracemode.eq.-2) then
                     do inu=inu0,inu1
-                       intensity(inu,1) = intensity(inu,1) + alp(inu) * ray_ds
+                       intensity(inu,1) = intensity(inu,1) + sources_cache_alp(inu-inu0+1,ray_index) * ray_ds
                     enddo
-                 else
-                    !
-                    ! Find the tau=camera_taustop point in order to create 
-                    ! a "tau=1" surface (or better: "tau=camera_tausurface").
-                    !
+                 elseif(camera_tracemode.le.-3) then
                     do inu=inu0,inu1
-                       !
-                       ! Compute the delta tau at this frequency
-                       !
-                       dtau1 = alp(inu) * ray_ds
-                       !
-                       ! Now check if we reached the stopping point yet
-                       !
+                       dtau1  = sources_cache_alp(inu-inu0+1,ray_index) * ray_ds
                        dummy2 = intensity(inu,1) + dtau1
                        if(dummy2.ge.camera_taustop(inu)) then
-                          !
-                          ! We arrived at the taustop point
-                          !
-                          ! Self-consistency check
-                          !
                           if(camera_nrrefine.gt.0) stop 9245
-                          !
-                          ! If we arrived here because camera_taustop(inu).le.0
-                          ! then do a special treatment, otherwise continue as
-                          ! normal
-                          !
                           if(camera_taustop(inu).le.0.d0) then
                              camera_xstop(inu) = -1d91
                              camera_ystop(inu) = -1d91
                              camera_zstop(inu) = -1d91
                              camera_dstop(inu) = -1d91
                           else
-                             !
-                             ! Do a linear interpolation between tau and tau+dtau1
-                             !
                              epstau = (camera_taustop(inu)-intensity(inu,1))/dtau1
                              if((epstau.gt.1.d0).or.(epstau.lt.0.d0)) then
                                 write(stdo,*) epstau,dtau1,camera_taustop(inu)
                                 stop 9223
                              endif
-                             !
-                             ! Find the 3-D position of the point where the linear
-                             ! interpolation put the tau=1 point
-                             !
                              camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
                              camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
                              camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
-                             !
-                             ! Now perform the usual rotation into the image plane, so that
-                             ! the "image" is now this distace to the tau=1 plane.
-                             !
                              if(.not.camera_localobserver) then
-                                !
-                                ! Observer at infinity: the "distance" is measured toward the 
-                                ! plane going through (0,0,0) perpendicular to the line of sight, 
-                                ! with positive value being toward the observer (more positive = 
-                                ! closer to the observer).
-                                !
-                                ! A rotation in the x,y plane, rotating horizontally around
-                                ! the pointing position.
-                                !
                                 xbk = camera_xstop(inu) - camera_pointing_position(1)
                                 ybk = camera_ystop(inu) - camera_pointing_position(2)
-                                !spx = camera_observer_cos_phi * xbk - camera_observer_sin_phi * ybk
                                 spy = camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
-                                !
-                                ! Then a rotation in the y,z plane
-                                !
                                 ybk = spy
                                 zbk = camera_zstop(inu) - camera_pointing_position(3)
-                                !spy = camera_observer_cos_theta * ybk + camera_observer_sin_theta * zbk
                                 spz =-camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
-                                !
-                                ! Take the z-value and put this into camera_dstop(inu)
-                                !
                                 camera_dstop(inu) = spz
-                             else 
-                                !
-                                ! Local observer: the "distance" is the true distance to the 
-                                ! observer (more positive = farther away from the observer).
-                                ! It can be useful for analysis purposes to find the tau=1 surface 
-                                ! to some specific point in the model
-                                !
+                             else
                                 camera_dstop(inu) =                                            &
                                      sqrt((camera_observer_position(1)-camera_xstop(inu))**2 + &
                                      (camera_observer_position(2)-camera_ystop(inu))**2 +      &
                                      (camera_observer_position(3)-camera_zstop(inu))**2)
                              endif
-                             !
-                             ! Reset the taustop to infinity
-                             !
                              camera_taustop(inu) = 1d91
-                             !
                           endif
                        endif
-                       !
-                       ! Continue integrating the optical depth
-                       !
+                       intensity(inu,1) = dummy2
+                    enddo
+                 endif
+              elseif(use_cache_2d) then
+                 block
+                    double precision :: alp_2d, xav_2d, yav_2d, phi_2d, invalp_2d
+                    integer :: iphi_2d, inu_sc
+                    alp_2d = sources_cache_alp(1, ray_index)
+                    xp     = alp_2d * ray_ds
+                    if(xp.gt.0.d0) then
+                       if(xp.gt.1d-4) then
+                          if(xp.gt.700.d0) then
+                             ex_v = 0.d0; ex1_v = 1.d0
+                          else
+                             ex_v = exp(-xp); ex1_v = 1.d0 - ex_v
+                          endif
+                       else
+                          ex1_v = xp
+                          ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                       endif
+                       xav_2d = 0.5d0 * (ray_cart_x + ray_prev_x)
+                       yav_2d = 0.5d0 * (ray_cart_y + ray_prev_y)
+                       if((xav_2d.eq.0.d0).and.(yav_2d.eq.0.d0)) then
+                          phi_2d = pi + pihalf
+                       else
+                          phi_2d = atan2(yav_2d, xav_2d)
+                          if(phi_2d.lt.0.d0) phi_2d = phi_2d + twopi
+                       endif
+                       iphi_2d = floor(dust_2daniso_nphi * phi_2d / twopi) + 1
+                       if(iphi_2d.lt.1) iphi_2d = 1
+                       if(iphi_2d.gt.dust_2daniso_nphi) iphi_2d = dust_2daniso_nphi
+                       if(camera_mcscat_monochromatic) then
+                          inu_sc = 1
+                       else
+                          inu_sc = inu0
+                       endif
+                       invalp_2d = ex1_v / (alp_2d + 1.d-199)
+                       intensity(inu0,1) = ex_v * intensity(inu0,1) + invalp_2d * &
+                            (sources_cache_src(1,1,ray_index) + 0.5d0*(mcscat_scatsrc_iquv(inu_sc,ray_index,1,iphi_2d) + &
+                             mcscat_scatsrc_iquv(inu_sc,ray_index,1,iphi_2d+1)))
+                       if(camera_stokesvector) then
+                          intensity(inu0,2) = ex_v * intensity(inu0,2) + invalp_2d * &
+                               0.5d0*(mcscat_scatsrc_iquv(inu_sc,ray_index,2,iphi_2d) + mcscat_scatsrc_iquv(inu_sc,ray_index,2,iphi_2d+1))
+                          intensity(inu0,3) = ex_v * intensity(inu0,3) + invalp_2d * &
+                               0.5d0*(mcscat_scatsrc_iquv(inu_sc,ray_index,3,iphi_2d) + mcscat_scatsrc_iquv(inu_sc,ray_index,3,iphi_2d+1))
+                          intensity(inu0,4) = ex_v * intensity(inu0,4) + invalp_2d * &
+                               0.5d0*(mcscat_scatsrc_iquv(inu_sc,ray_index,4,iphi_2d) + mcscat_scatsrc_iquv(inu_sc,ray_index,4,iphi_2d+1))
+                       endif
+                    endif
+                 end block
+              else
+              !
+              ! Uncached path: compute src and alp locally
+              !
+              if(camera_tracemode.ne.-1) then
+                 call sources_get_src_alp(inu0,inu1,nrfreq,src,alp,camera_stokesvector)
+              endif
+              !
+              ! Now do the integration of the formal transfer equation
+              !
+              if(camera_tracemode.eq.1) then
+                 if(nf_c.eq.1) then
+                    xp = alp(inu0) * ray_ds
+                    if(xp.gt.0.d0) then
+                       if(xp.gt.1d-4) then
+                          if(xp.gt.700.d0) then
+                             ex_v  = 0.d0
+                             ex1_v = 1.d0
+                          else
+                             ex_v  = exp(-xp)
+                             ex1_v = 1.d0 - ex_v
+                          endif
+                       else
+                          ex1_v = xp
+                          ex_v  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                       endif
+                       intensity(inu0,1) = ex_v * intensity(inu0,1) + ex1_v * src(inu0,1)
+                       if(camera_stokesvector) then
+                          intensity(inu0,2) = ex_v * intensity(inu0,2) + ex1_v * src(inu0,2)
+                          intensity(inu0,3) = ex_v * intensity(inu0,3) + ex1_v * src(inu0,3)
+                          intensity(inu0,4) = ex_v * intensity(inu0,4) + ex1_v * src(inu0,4)
+                       endif
+                    elseif(xp.lt.0.d0) then
+                       stop 7329
+                    endif
+                 else
+                    min_alp = minval(alp(inu0:inu1))
+                    if(min_alp.lt.0.d0) stop 7329
+                    xp_max = maxval(alp(inu0:inu1)) * ray_ds
+                    if(xp_max.gt.0.d0) then
+                       if(camera_stokesvector) then
+                          if(xp_max.le.1d-4) then
+                             !$OMP SIMD PRIVATE(inu,xp,ex_v)
+                             do inu=inu0,inu1
+                                xp   = alp(inu) * ray_ds
+                                ex_v = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                intensity(inu,1) = ex_v * intensity(inu,1) + xp * src(inu,1)
+                                intensity(inu,2) = ex_v * intensity(inu,2) + xp * src(inu,2)
+                                intensity(inu,3) = ex_v * intensity(inu,3) + xp * src(inu,3)
+                                intensity(inu,4) = ex_v * intensity(inu,4) + xp * src(inu,4)
+                             enddo
+                          else
+                             !$OMP SIMD PRIVATE(inu,xp,ex_v,ex1_v,ex_s)
+                             do inu=inu0,inu1
+                                xp    = alp(inu) * ray_ds
+                                ex_v  = exp(-min(xp, 709.d0))
+                                ex_v  = merge(0.d0, ex_v, xp.gt.700.d0)
+                                ex1_v = 1.d0 - ex_v
+                                ex_s  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                ex_v  = merge(ex_s, ex_v, xp.le.1d-4)
+                                ex1_v = merge(xp, ex1_v, xp.le.1d-4)
+                                intensity(inu,1) = ex_v * intensity(inu,1) + ex1_v * src(inu,1)
+                                intensity(inu,2) = ex_v * intensity(inu,2) + ex1_v * src(inu,2)
+                                intensity(inu,3) = ex_v * intensity(inu,3) + ex1_v * src(inu,3)
+                                intensity(inu,4) = ex_v * intensity(inu,4) + ex1_v * src(inu,4)
+                             enddo
+                          endif
+                       else
+                          if(xp_max.le.1d-4) then
+                             !$OMP SIMD PRIVATE(inu,xp,ex_v)
+                             do inu=inu0,inu1
+                                xp   = alp(inu) * ray_ds
+                                ex_v = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                intensity(inu,1) = ex_v * intensity(inu,1) + xp * src(inu,1)
+                             enddo
+                          else
+                             !$OMP SIMD PRIVATE(inu,xp,ex_v,ex1_v,ex_s)
+                             do inu=inu0,inu1
+                                xp    = alp(inu) * ray_ds
+                                ex_v  = exp(-min(xp, 709.d0))
+                                ex_v  = merge(0.d0, ex_v, xp.gt.700.d0)
+                                ex1_v = 1.d0 - ex_v
+                                ex_s  = 1.d0 - xp*(1.d0 - xp*(0.5d0 - xp*(0.16666666666666666d0 - xp*0.041666666666666664d0)))
+                                ex_v  = merge(ex_s, ex_v, xp.le.1d-4)
+                                ex1_v = merge(xp, ex1_v, xp.le.1d-4)
+                                intensity(inu,1) = ex_v * intensity(inu,1) + ex1_v * src(inu,1)
+                             enddo
+                          endif
+                       endif
+                    endif
+                 endif
+                 !
+              elseif(camera_tracemode.eq.-1) then
+                 !
+                 ! Simply integrate the dust density (thread-safe direct lookup)
+                 !
+                 do ispec=1,dust_nr_species
+                    intensity(inu0,1) = intensity(inu0,1) + dustdens(ispec,ray_index) * ray_ds
+                 enddo
+                 !
+              elseif(camera_tracemode.le.-2) then
+                 !
+                 ! Integration of the opacity and/or finding of the tau=1 surface
+                 !
+                 if(camera_tracemode.eq.-2) then
+                    do inu=inu0,inu1
+                       intensity(inu,1) = intensity(inu,1) + alp(inu) * ray_ds
+                    enddo
+                 else
+                    do inu=inu0,inu1
+                       dtau1 = alp(inu) * ray_ds
+                       dummy2 = intensity(inu,1) + dtau1
+                       if(dummy2.ge.camera_taustop(inu)) then
+                          if(camera_nrrefine.gt.0) stop 9245
+                          if(camera_taustop(inu).le.0.d0) then
+                             camera_xstop(inu) = -1d91
+                             camera_ystop(inu) = -1d91
+                             camera_zstop(inu) = -1d91
+                             camera_dstop(inu) = -1d91
+                          else
+                             epstau = (camera_taustop(inu)-intensity(inu,1))/dtau1
+                             if((epstau.gt.1.d0).or.(epstau.lt.0.d0)) then
+                                write(stdo,*) epstau,dtau1,camera_taustop(inu)
+                                stop 9223
+                             endif
+                             camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
+                             camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
+                             camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
+                             if(.not.camera_localobserver) then
+                                xbk = camera_xstop(inu) - camera_pointing_position(1)
+                                ybk = camera_ystop(inu) - camera_pointing_position(2)
+                                spy = camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+                                ybk = spy
+                                zbk = camera_zstop(inu) - camera_pointing_position(3)
+                                spz =-camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+                                camera_dstop(inu) = spz
+                             else 
+                                camera_dstop(inu) =                                            &
+                                     sqrt((camera_observer_position(1)-camera_xstop(inu))**2 + &
+                                     (camera_observer_position(2)-camera_ystop(inu))**2 +      &
+                                     (camera_observer_position(3)-camera_zstop(inu))**2)
+                             endif
+                             camera_taustop(inu) = 1d91
+                          endif
+                       endif
                        intensity(inu,1) = dummy2
                     enddo
                  endif
@@ -2631,6 +4728,8 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                  write(stdo,*) 'ERROR in camera module:'
                  write(stdo,*) 'Do not know tracemode = ',camera_tracemode
                  stop
+              endif
+              endif
               endif
            else
               !
@@ -2672,7 +4771,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
         !
         do inu=inu0,inu1
            intensity(inu,1) = find_starlight_interpol(camera_frequencies(inu), &
-                                                      camera_istar)
+                                                      istar_loc)
         enddo
         if(camera_stokesvector) then
            do inu=inu0,inu1
@@ -2702,9 +4801,21 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            ! We are in a cell
            !
            if(amr_tree_present) then
-              amrray_cell => amr_index_to_leaf(ray_index)%link
+              if(.not.((igrid_coord.lt.100).and.amrray_leaf_flat_ready.and.(.not.camera_secondorder).and.sources_cache_active)) then
+                 if(associated(amrray_nextcell)) then
+                    amrray_cell => amrray_nextcell
+                 else
+                    amrray_cell => amr_index_to_leaf(ray_index)%link
+                 endif
+              endif
            else
-              call amr_regular_get_ixyz(ray_index,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+              if(amrray_ix_next.gt.0) then
+                 amrray_ix_curr = amrray_ix_next
+                 amrray_iy_curr = amrray_iy_next
+                 amrray_iz_curr = amrray_iz_next
+              else
+                 call amr_regular_get_ixyz(ray_index,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+              endif
            endif
         else
            nullify(amrray_cell)
@@ -2721,14 +4832,15 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   !
   ! Return the smallest cell size we encountered
   !
-  if(igrid_type.lt.100) then 
-     if(igrid_coord.lt.100) then
-        celldxmin = (amr_grid_xi(2,1)-amr_grid_xi(1,1)) / (2**deepestlevel)
+  if(do_celldxmin) then
+     if(igrid_type.lt.100) then 
+        if(igrid_coord.lt.100) then
+           celldxmin = dx_base / dble(ishft(1,deepestlevel))
+        endif
+     else
+        write(stdo,*) 'SORRY: Delaunay or Voronoi grids not yet implemented'
+        stop
      endif
-     ! For the other coordinates celldxmin is determined on-the-fly
-  else
-     write(stdo,*) 'SORRY: Delaunay or Voronoi grids not yet implemented'
-     stop
   endif
   !
 end subroutine camera_serial_raytrace
@@ -2739,18 +4851,20 @@ end subroutine camera_serial_raytrace
 !                WITH POSSIBLE RECURSIVE SUB-PIXELING
 !-------------------------------------------------------------------------
 recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
-                                              nrrefine,intensity,istar)
+                                              nrrefine,intensity,istar,        &
+                                              npixtot_io,npixfine_io)
   implicit none
   integer :: nrfreq,istar
   double precision :: intensity(nrfreq,1:4)
-  double precision :: intensdum(nrfreq,1:4)
-  double precision :: intensdum2(nrfreq,1:4)
+  integer, optional, intent(inout) :: npixtot_io,npixfine_io
+  double precision, allocatable :: intensdum(:,:)
+  double precision, allocatable :: intensdum2(:,:)
   double precision :: px,py,pdx,pdy
   double precision :: x1,y1,dx1,dy1
   double precision :: x,y,z,dirx,diry,dirz,distance
-  double precision :: celldxmin,dum1,factor,rmin
+  double precision :: celldxmin,dum1,factor,rmin,sub_thresh
   integer :: nrrefine,idum,inu0,inu1,inu,ns,istar1,is
-  logical :: flag,todo,donerefine
+  logical :: flag,todo,donerefine,need_dx
   !
   ! Check
   !
@@ -2775,11 +4889,15 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
   ! Reset intensity
   ! 
   if(incl_extlum.eq.0) then
-     intensity(inu0:inu1,1:4) = 0.d0
+     if(camera_stokesvector) then
+        intensity(inu0:inu1,1:4) = 0.d0
+     else
+        intensity(inu0:inu1,1) = 0.d0
+     endif
   else
      do inu=inu0,inu1
         intensity(inu,1)   = find_extlumintens_interpol(camera_frequencies(inu))
-        intensity(inu,2:4) = 0.d0
+        if(camera_stokesvector) intensity(inu,2:4) = 0.d0
      enddo
   endif
   !
@@ -2787,17 +4905,30 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
   !
   donerefine = .false.
   !
-  ! Call the ray-tracer 
+  ! Call the ray-tracer (skip celldxmin if nrrefine<=0; early-abort if nrrefine>0)
   !
-  call camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dirx,diry,dirz,distance,celldxmin,intensity)
+  need_dx = (camera_nrrefine.gt.0)
+  if(nrrefine.gt.0) then
+     sub_thresh = max(pdx,pdy)
+  else
+     sub_thresh = -1.d0
+  endif
+  call camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dirx,diry,dirz,distance, &
+                              celldxmin,intensity,need_celldxmin=need_dx,     &
+                              subpix_thresh=sub_thresh)
   !
-  ! Increase the counter
+  ! Increase the counter (thread-local when npixtot_io present)
   !
-  camera_subpixeling_npixtot = camera_subpixeling_npixtot + 1
+  if(present(npixtot_io)) then
+     npixtot_io = npixtot_io + 1
+  else
+     !$OMP ATOMIC UPDATE
+     camera_subpixeling_npixtot = camera_subpixeling_npixtot + 1
+  endif
   !
   ! Check if we need to refine our pixel
   !
-  if(max(pdx,pdy).gt.celldxmin*camera_refine_criterion) then
+  if(need_dx.and.(max(pdx,pdy).gt.celldxmin*camera_refine_criterion)) then
      !
      ! Are we still allowed to refine?
      !
@@ -2806,46 +4937,75 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
         ! OK, we drop the above computed intensity and instead create
         ! four recursive new calls to camera_compute_one_pixel
         !
+        allocate(intensdum(1:nrfreq,1:4))
         idum = nrrefine-1
         dx1  = 0.5d0*pdx
         dy1  = 0.5d0*pdy
-        intensity(inu0:inu1,1:4) = 0.d0
+        if(camera_stokesvector) then
+           intensity(inu0:inu1,1:4) = 0.d0
+        else
+           intensity(inu0:inu1,1) = 0.d0
+        endif
         !
         x1   = px-0.25d0*pdx
         y1   = py-0.25d0*pdy
-        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
-        intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                      npixtot_io,npixfine_io)
+        if(camera_stokesvector) then
+           intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        else
+           intensity(inu0:inu1,1)   = intensity(inu0:inu1,1)   + intensdum(inu0:inu1,1)
+        endif
         !
         x1   = px+0.25d0*pdx
         y1   = py-0.25d0*pdy
-        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
-        intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                      npixtot_io,npixfine_io)
+        if(camera_stokesvector) then
+           intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        else
+           intensity(inu0:inu1,1)   = intensity(inu0:inu1,1)   + intensdum(inu0:inu1,1)
+        endif
         !
         x1   = px-0.25d0*pdx
         y1   = py+0.25d0*pdy
-        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
-        intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                      npixtot_io,npixfine_io)
+        if(camera_stokesvector) then
+           intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
+        else
+           intensity(inu0:inu1,1)   = intensity(inu0:inu1,1)   + intensdum(inu0:inu1,1)
+        endif
         !
         x1   = px+0.25d0*pdx
         y1   = py+0.25d0*pdy
-        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
-        intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
-        !
-        intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) * 0.25d0
+        call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                      npixtot_io,npixfine_io)
+        if(camera_stokesvector) then
+           intensity(inu0:inu1,1:4) = (intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)) * 0.25d0
+        else
+           intensity(inu0:inu1,1)   = (intensity(inu0:inu1,1)   + intensdum(inu0:inu1,1))   * 0.25d0
+        endif
+        deallocate(intensdum)
         donerefine = .true.
      else
         !
         ! Need to refine, but not allowed. We must warn that our resolving
         ! power is simply not sufficient.
         !
+        !$OMP ATOMIC WRITE
         camera_warn_resolution = .true.
      endif
   else
      !
      ! No refinement was done, so this pixel also counts as a "fine" pixel
-     ! So increase that counter (this is just for diagnostics; it's non-essential)
      !
-     camera_subpixeling_npixfine = camera_subpixeling_npixfine + 1
+     if(present(npixfine_io)) then
+        npixfine_io = npixfine_io + 1
+     else
+        !$OMP ATOMIC UPDATE
+        camera_subpixeling_npixfine = camera_subpixeling_npixfine + 1
+     endif
   endif
   !
   ! Include stellar spheres
@@ -2891,6 +5051,7 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  !
                  ! Set the intensity to the stellar spectrum
                  ! 
+                 allocate(intensdum(1:nrfreq,1:4))
                  do inu=inu0,inu1
                     intensdum(inu,1) =                                          &
                          find_starlight_interpol(camera_frequencies(inu),istar)
@@ -2901,7 +5062,7 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  !
                  call camera_serial_raytrace(camera_nrfreq,inu0,inu1,        &
                                              x,y,z,dirx,diry,dirz,distance,  &
-                                             dum1,intensdum)
+                                             dum1,intensdum,need_celldxmin=.false.)
                  !
                  ! Compute the ratio starsurface / pixelsurface
                  !
@@ -2917,6 +5078,7 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  intensity(inu0:inu1,1:4) =                          &
                       (1.d0-factor) * intensity(inu0:inu1,1:4) +     &  
                       factor * intensdum(inu0:inu1,1:4)
+                 deallocate(intensdum)
                  !
                  ! Signal that we are done
                  !
@@ -2931,6 +5093,7 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
               !
               ! Reset some stuff
               !
+              allocate(intensdum(1:nrfreq,1:4),intensdum2(1:nrfreq,1:4))
               factor = 1.d0
               intensdum2(inu0:inu1,1:4) = intensity(inu0:inu1,1:4)
               dx1  = 0.5d0*pdx
@@ -2943,7 +5106,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
               y1   = py-0.25d0*pdy
               flag = camera_check_starsphere_in_pixel(istar,x1,y1,dx1,dy1,.false.)
               if(flag) then
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  factor = factor - 0.25d0
               endif
@@ -2954,7 +5118,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
               y1   = py-0.25d0*pdy
               flag = camera_check_starsphere_in_pixel(istar,x1,y1,dx1,dy1,.false.)
               if(flag) then
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  factor = factor - 0.25d0
               endif
@@ -2965,7 +5130,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
               y1   = py+0.25d0*pdy
               flag = camera_check_starsphere_in_pixel(istar,x1,y1,dx1,dy1,.false.)
               if(flag) then
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  factor = factor - 0.25d0
               endif
@@ -2976,13 +5142,15 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
               y1   = py+0.25d0*pdy
               flag = camera_check_starsphere_in_pixel(istar,x1,y1,dx1,dy1,.false.)
               if(flag) then
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  factor = factor - 0.25d0
               endif
               !
               intensity(inu0:inu1,1:4) = factor * intensdum2(inu0:inu1,1:4) +    &
                                      intensity(inu0:inu1,1:4) * 0.25d0
+              deallocate(intensdum,intensdum2)
               !
            endif
         elseif(istar.le.-1) then
@@ -3014,15 +5182,17 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  !
                  ! If there is one star, then redo this pixel with istar=istar1
                  !
+                 allocate(intensdum(1:nrfreq,1:4))
                  idum = nrrefine
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,idum,intensdum,istar1)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,idum,intensdum,istar1, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensdum(inu0:inu1,1:4)
+                 deallocate(intensdum)
               elseif(ns.gt.1) then
                  !
                  ! More than one star. Refine.
                  !
-                 ! Reset some stuff
-                 !
+                 allocate(intensdum(1:nrfreq,1:4))
                  dx1  = 0.5d0*pdx
                  dy1  = 0.5d0*pdy
                  intensity(inu0:inu1,1:4) = 0.d0
@@ -3032,7 +5202,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  x1   = px-0.25d0*pdx
                  y1   = py-0.25d0*pdy
                  istar1 = -1
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  !
                  ! Pixel 2,1
@@ -3040,7 +5211,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  x1   = px+0.25d0*pdx
                  y1   = py-0.25d0*pdy
                  istar1 = -1
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  !
                  ! Pixel 1,2
@@ -3048,7 +5220,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  x1   = px-0.25d0*pdx
                  y1   = py+0.25d0*pdy
                  istar1 = -1
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  !
                  ! Pixel 2,2
@@ -3056,12 +5229,14 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  x1   = px+0.25d0*pdx
                  y1   = py+0.25d0*pdy
                  istar1 = -1
-                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1)
+                 call camera_compute_one_pixel(nrfreq,inu0,inu1,x1,y1,dx1,dy1,idum,intensdum,istar1, &
+                                               npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) + intensdum(inu0:inu1,1:4)
                  !
                  ! Finalize
                  !
                  intensity(inu0:inu1,1:4) = intensity(inu0:inu1,1:4) * 0.25d0
+                 deallocate(intensdum)
                  !
               endif
            endif
@@ -3773,6 +5948,7 @@ subroutine camera_make_rect_image(img,tausurf)
   ! If the tausurface mode is on, then allocate some arrays
   !
   if(dotausurf) then
+     !$OMP PARALLEL
      if(allocated(camera_dstop)) deallocate(camera_dstop)
      if(allocated(camera_zstop)) deallocate(camera_zstop)
      if(allocated(camera_ystop)) deallocate(camera_ystop)
@@ -3783,7 +5959,13 @@ subroutine camera_make_rect_image(img,tausurf)
      allocate(camera_ystop(camera_nrfreq))
      allocate(camera_zstop(camera_nrfreq))
      allocate(camera_dstop(camera_nrfreq))
+     !$OMP END PARALLEL
   endif
+  !
+  ! Invalidate cross-channel vertex cache at start of new image and prep ray basis
+  !
+  call sources_invalidate_vertex_cache()
+  call camera_prep_ray_constants()
   !
   ! Reset flag
   !
@@ -3938,6 +6120,113 @@ subroutine camera_make_rect_image(img,tausurf)
         allocate(mc_frequencies(1:1),STAT=ierr)
      endif
      !
+     ! Batched multi-wavelength 2nd-order / Doppler-catching fast path
+     !
+     if(camera_secondorder .and. (camera_nrfreq.gt.1) .and. (.not.camera_localobserver) .and. &
+        (.not.domc) .and. (camera_tracemode.eq.1) .and. &
+        ((scattering_mode.eq.0).or.camera_scatsrc_allfreq)) then
+        block
+           integer :: nf_blk, nst_b, i0_blk, inu_f
+           integer(kind=8) :: bytes_per_nu
+           logical :: cont_is_zero
+           cont_is_zero = camera_catch_doppler_line .and. (.not.rt_incl_dust) .and. &
+                          (.not.rt_incl_gascont) .and. (.not.rt_incl_userdef_srcalp) .and. &
+                          (incl_stellarsrc.eq.0)
+           if(cont_is_zero) then
+              nf_blk = min(camera_nrfreq, 64)
+           else
+              nst_b        = merge(4, 1, camera_stokesvector)
+              bytes_per_nu = int(max(1, amr_nr_vertices), 8) * int(nst_b + 1, 8) * 8_8
+              nf_blk       = max(1, min(camera_nrfreq, int(64000000_8 / max(1_8, bytes_per_nu))))
+           endif
+           sources_localobserver = .false.
+           dirx = 0.d0; diry = 0.d0; dirz = 1.d0
+           ybk  = diry; zbk  = dirz
+           diry = camera_observer_cos_theta * ybk - camera_observer_sin_theta * zbk
+           dirz = camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+           xbk  = dirx; ybk  = diry
+           dirx = camera_observer_cos_phi * xbk + camera_observer_sin_phi * ybk
+           diry =-camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+           if(abs(dirx**2+diry**2+dirz**2-1.d0).gt.1d-6) then
+              write(stdo,*) 'ERROR in camera module: direction vector not OK.'
+              write(stdo,*) dirx,diry,dirz
+              stop
+           endif
+           ray_cart_dirx = dirx
+           ray_cart_diry = diry
+           ray_cart_dirz = dirz
+           !
+           do i0_blk=1,camera_nrfreq,nf_blk
+              inu0 = i0_blk
+              inu1 = min(camera_nrfreq, i0_blk + nf_blk - 1)
+              if(rt_incl_lines) then
+                 if(lines_maxnrlevels.gt.0) then
+                    call lines_find_active_lines_levels(camera_nrfreq, &
+                         camera_frequencies,inu0,inu1,lines_maxshift)
+                 else
+                    call lines_find_active_lines_linelist(camera_nrfreq, &
+                         camera_frequencies,inu0,inu1,lines_maxshift)
+                 endif
+                 if(camera_catch_doppler_line) then
+                    if(.not.(sources_vertex_dc_matches_active().and.allocated(sources_vertex_line_nup))) then
+                       call sources_invalidate_vertex_cache()
+                       if(allocated(sources_vertex_line_nup)) then
+                          !$OMP PARALLEL
+                          if(allocated(sources_local_line_ndown_curr)) deallocate(sources_local_line_ndown_curr)
+                          if(allocated(sources_local_line_nup_curr)) deallocate(sources_local_line_nup_curr)
+                          if(allocated(sources_local_line_ndown_prev)) deallocate(sources_local_line_ndown_prev)
+                          if(allocated(sources_local_line_nup_prev)) deallocate(sources_local_line_nup_prev)
+                          if(allocated(sources_local_line_ndown_end)) deallocate(sources_local_line_ndown_end)
+                          if(allocated(sources_local_line_nup_end)) deallocate(sources_local_line_nup_end)
+                          !$OMP END PARALLEL
+                          deallocate(sources_cell_line_ndown)
+                          deallocate(sources_cell_line_nup)
+                          deallocate(sources_vertex_line_ndown)
+                          deallocate(sources_vertex_line_nup)
+                       endif
+                       sources_vertex_lines_nractivetot = 0
+                       do ispec=1,lines_nr_species
+                          sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
+                               active_nrlines(ispec)
+                       enddo
+                       allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       !$OMP PARALLEL
+                       allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
+                       !$OMP END PARALLEL
+                    endif
+                 endif
+              endif
+              if(inu1.gt.inu0) then
+                 call integer_to_string(inu1-inu0+1,strint)
+                 write(stdo,*) 'Ray-tracing images: '//trim(strint)//' wavelengths at once (2nd order)...'
+                 call sources_compute_snualphanu_at_vertices_multi(inu0,inu1,camera_stokesvector)
+                 if(sources_vertex_multi_active) then
+                    call camera_make_rect_image_sub(inu0,inu1)
+                 else
+                    do inu_f=inu0,inu1
+                       call sources_compute_snualphanu_at_vertices(inu_f,camera_stokesvector)
+                       call camera_make_rect_image_sub(inu_f,inu_f)
+                    enddo
+                 endif
+              else
+                 write(stdo,*) 'Ray-tracing image for lambda = ', &
+                      1d4*cc/camera_frequencies(inu0),' micron...'
+                 call sources_compute_snualphanu_at_vertices(inu0,camera_stokesvector)
+                 call camera_make_rect_image_sub(inu0,inu0)
+              endif
+           enddo
+           call sources_clear_vertex_multi()
+        end block
+     else
+     !
      ! Do a loop over all camera frequencies
      !
      do inu0=1,camera_nrfreq
@@ -4031,33 +6320,40 @@ subroutine camera_make_rect_image(img,tausurf)
            ! corner-based line quantities
            !
            if(camera_catch_doppler_line) then
-              if(allocated(sources_vertex_line_nup)) then
-                 deallocate(sources_local_line_ndown_curr)
-                 deallocate(sources_local_line_nup_curr)
-                 deallocate(sources_local_line_ndown_prev)
-                 deallocate(sources_local_line_nup_prev)
-                 deallocate(sources_local_line_ndown_end)
-                 deallocate(sources_local_line_nup_end)
-                 deallocate(sources_cell_line_ndown)
-                 deallocate(sources_cell_line_nup)
-                 deallocate(sources_vertex_line_ndown)
-                 deallocate(sources_vertex_line_nup)
+              if(.not.(sources_vertex_dc_matches_active().and.allocated(sources_vertex_line_nup))) then
+                 call sources_invalidate_vertex_cache()
+                 if(allocated(sources_vertex_line_nup)) then
+                    !$OMP PARALLEL
+                    if(allocated(sources_local_line_ndown_curr)) deallocate(sources_local_line_ndown_curr)
+                    if(allocated(sources_local_line_nup_curr)) deallocate(sources_local_line_nup_curr)
+                    if(allocated(sources_local_line_ndown_prev)) deallocate(sources_local_line_ndown_prev)
+                    if(allocated(sources_local_line_nup_prev)) deallocate(sources_local_line_nup_prev)
+                    if(allocated(sources_local_line_ndown_end)) deallocate(sources_local_line_ndown_end)
+                    if(allocated(sources_local_line_nup_end)) deallocate(sources_local_line_nup_end)
+                    !$OMP END PARALLEL
+                    deallocate(sources_cell_line_ndown)
+                    deallocate(sources_cell_line_nup)
+                    deallocate(sources_vertex_line_ndown)
+                    deallocate(sources_vertex_line_nup)
+                 endif
+                 sources_vertex_lines_nractivetot = 0
+                 do ispec=1,lines_nr_species
+                    sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
+                         active_nrlines(ispec)
+                 enddo
+                 allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 !$OMP PARALLEL
+                 allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
+                 !$OMP END PARALLEL
               endif
-              sources_vertex_lines_nractivetot = 0
-              do ispec=1,lines_nr_species
-                 sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
-                      active_nrlines(ispec)
-              enddo
-              allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
            endif
         endif
         !
@@ -4122,6 +6418,7 @@ subroutine camera_make_rect_image(img,tausurf)
         call camera_make_rect_image_sub(inu0,inu1)
         !
      enddo
+     endif
      !
   endif
   !
@@ -4147,12 +6444,17 @@ subroutine camera_make_rect_image(img,tausurf)
   ! If the tausurface mode is on, then deallocate some arrays
   !
   if(dotausurf) then
+     !$OMP PARALLEL
      if(allocated(camera_dstop)) deallocate(camera_dstop)
      if(allocated(camera_zstop)) deallocate(camera_zstop)
      if(allocated(camera_ystop)) deallocate(camera_ystop)
      if(allocated(camera_xstop)) deallocate(camera_xstop)
      if(allocated(camera_taustop)) deallocate(camera_taustop)
+     !$OMP END PARALLEL
   endif
+  cam_ray_precomp_valid = .false.
+  call sources_clear_cell_cache()
+  call sources_clear_vertex_multi()
   !
   !--------------------------------------------------------------
   !        A sub-subroutine for making the image
@@ -4162,254 +6464,931 @@ subroutine camera_make_rect_image(img,tausurf)
   subroutine camera_make_rect_image_sub(inu00,inu11)
     implicit none
     integer :: inu00,inu11
-    integer :: inuu
+    integer :: inuu,ix_l,iy_l,npixtot_l,npixfine_l,npixtot_t,npixfine_t
     integer :: backup_nrrefine,backup_tracemode
-    logical :: warn_tausurf_problem,flag_quv_too_big
+    integer :: nf_tot,nf_tile,it0,it1,nf_t,nst_l
+    integer :: max_bfs_lev,ilev,n_reached,n_split,n_cur,n_p,ip,ic,c0,pidx,nrrem,chunk_bfs
+    integer :: cam4_mode,nx2,ny2,nx_even,ny_even,ix_b,iy_b,k4,abort_lvl,p2_mask,kx4(4),ky4(4)
+    logical :: warn_tausurf_problem,flag_quv_too_big,need_pass2,use_bfs,warn_res_l
+    double precision :: px_l,py_l,quvsq_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l,cdx_l
+    double precision :: dx_prev,dy_prev,dx_cur,dy_cur,sub_thresh,max_dx_cur,px_p,py_p
+    double precision :: dx_base_l,init_v
+    double precision :: px4(4),py4(4),tstop4(4),val4_st(4,4),cdx4(4),xs4(4),ys4(4),zs4(4),ds4(4)
+    double precision, allocatable :: intens_loc(:,:),extlum_t(:)
+    logical, allocatable :: split0(:,:)
+    type(cam_ref_level_t), allocatable :: bfs_lev(:)
     !
     ! Reset some non-essential counters
     !
     camera_subpixeling_npixfine = 0
     camera_subpixeling_npixtot  = 0
+    npixtot_l  = 0
+    npixfine_l = 0
+    nf_tot     = inu11 - inu00 + 1
+    nst_l      = merge(4, 1, camera_stokesvector)
+    nx2        = camera_image_nx / 2
+    ny2        = camera_image_ny / 2
+    nx_even    = 2 * nx2
+    ny_even    = 2 * ny2
     !
     ! Here we decide whether to make a "normal" image or
     ! whether we find the tau=1 surface 
     !
     if(.not.dotausurf) then
-       !
-       ! Make a "normal" image, i.e. compute the intensity of all pixels
-       !
-       ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
-       !
+       nf_tile = sources_cell_cache_max_nf(camera_stokesvector,camera_tracemode)
+       if((nf_tile.le.0).or.(nf_tile.ge.nf_tot)) nf_tile = nf_tot
+       use_bfs = (.not.star_sphere).and.(.not.camera_diagnostics_subpix).and.(camera_nrrefine.gt.0)
+       if(use_bfs) then
+          if(abs(pdx-pdy).gt.1.d-6*(pdx+pdy)) then
+             write(stdo,*) 'ERROR in camera module: Non-square pixels not allowed.'
+             write(stdo,*) '  pdx = ',pdx,', pdy = ' ,pdy
+             stop
+          endif
+          allocate(split0(1:camera_image_nx,1:camera_image_ny))
+          max_bfs_lev = min(camera_nrrefine, 64)
+          allocate(bfs_lev(1:max_bfs_lev))
+       endif
        flag_quv_too_big = .false.
-       do iy=1,camera_image_ny
-          do ix=1,camera_image_nx
-             !
-             ! Set the ray variables
-             !
-             px = camera_zoomcenter_x + ((ix-1)-(0.5d0*(camera_image_nx-1)))*pdx
-             py = camera_zoomcenter_y + ((iy-1)-(0.5d0*(camera_image_ny-1)))*pdy
-             !
-             ! Now compute the intensity of this pixel
-             !
-             ! Note that if nrrefine>0 this routine will call itself
-             ! recursively until a desired spatial resolution is acquired
-             ! so as to guarantee that all flux is picked up, but this
-             ! recursion is limited to nrrefine depth levels.
-             !
-             call camera_compute_one_pixel(camera_nrfreq,inu00,inu11,px,py,pdx,pdy,    &
-                                           camera_nrrefine,camera_intensity_iquv,-1)
-             !
-             ! Put the result into the image array
-             !
-             camera_rect_image_iquv(ix,iy,inu00:inu11,1) = camera_intensity_iquv(inu00:inu11,1)
-             if(camera_stokesvector) then
-                !
-                ! Copy also the other Stokes components
-                !
-                camera_rect_image_iquv(ix,iy,inu00:inu11,2) = camera_intensity_iquv(inu00:inu11,2)
-                camera_rect_image_iquv(ix,iy,inu00:inu11,3) = camera_intensity_iquv(inu00:inu11,3)
-                camera_rect_image_iquv(ix,iy,inu00:inu11,4) = camera_intensity_iquv(inu00:inu11,4)
-                !
-                ! Self-consistency check
-                !
-                do inuu=inu00,inu11
-                   quvsq = camera_intensity_iquv(inuu,2)**2 + &
-                           camera_intensity_iquv(inuu,3)**2 + &
-                           camera_intensity_iquv(inuu,4)**2
-                   if(quvsq.gt.0.d0) then
-                      if(camera_intensity_iquv(inuu,1).eq.0.d0) then
-                         write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
-                         write(stdo,*) '    Warn author.'
-                         stop
-                      endif
-                      quvsq = quvsq / camera_intensity_iquv(inuu,1)**2
-                      if(quvsq.gt.1.000001d0) then
-                         flag_quv_too_big = .true.
-                      endif
-                   endif
+       warn_res_l       = .false.
+       !
+       do it0=inu00,inu11,nf_tile
+          it1  = min(inu11, it0 + nf_tile - 1)
+          nf_t = it1 - it0 + 1
+          npixtot_t  = 0
+          npixfine_t = 0
+          !
+          ! Build 1st-order cell cache for this wavelength tile if eligible
+          !
+          call sources_build_cell_cache(it0,it1,camera_stokesvector,camera_tracemode)
+          !
+          ! Check 4-ray AVX2 single-wavelength cached / 2nd-order pixel-packet eligibility
+          !
+          cam4_mode = 0
+          if((nf_t.eq.1) .and. (camera_tracemode.eq.1) .and.                                      &
+             (.not.star_sphere) .and. (.not.camera_diagnostics_subpix) .and.                      &
+             (.not.allocated(amrray_spheres_r)) .and. (.not.allocated(amrray_spheres_sphidx)) .and. &
+             (.not.amrray_selfcheck) .and. (igrid_type.lt.100) .and. (incl_thermbc.eq.0) .and.    &
+             (alignment_mode.eq.0) .and. (debug_check_all.eq.0)) then
+             if((.not.camera_secondorder) .and. sources_cache_active .and. &
+                (sources_cache_inu0.eq.it0) .and. (sources_cache_inu1.eq.it1) .and. &
+                (sources_cache_nst.eq.nst_l)) then
+                if((igrid_coord.ge.100).and.(igrid_coord.lt.200).and.(.not.amr_tree_present).and. &
+                   (amr_ydim.ne.0).and.(amr_zdim.eq.0).and.allocated(amrray_finegrid_rsq).and.    &
+                   allocated(amrray_finegrid_th).and.allocated(cam_sph_topq).and.                 &
+                   allocated(cam_sph_rc).and.(.not.((camera_maxdphi.gt.0.d0).and.dust_2daniso))) then
+                   cam4_mode = 1
+                elseif((igrid_coord.ge.100).and.(igrid_coord.lt.200).and.(.not.amr_tree_present).and. &
+                   (amr_ydim.ne.0).and.(amr_zdim.ne.0).and.allocated(amrray_finegrid_rsq).and.        &
+                   allocated(amrray_finegrid_th).and.allocated(amrray_finegrid_ph).and.               &
+                   allocated(cam_sph_topq).and.allocated(cam_sph_rc).and.                             &
+                   (.not.((camera_maxdphi.gt.0.d0).and.dust_2daniso))) then
+                   cam4_mode = 4
+                elseif((igrid_coord.lt.100).and.(.not.amr_tree_present)) then
+                   cam4_mode = 2
+                elseif((igrid_coord.lt.100).and.amr_tree_present.and.amrray_leaf_flat_ready) then
+                   cam4_mode = 3
+                endif
+             elseif(camera_secondorder .and. (.not.camera_stokesvector) .and. &
+                    (.not.camera_catch_doppler_line) .and.                    &
+                    (.not.(sources_vertex_multi_active .and. (sources_vertex_multi_inu0.eq.it0) .and. &
+                           (sources_vertex_multi_inu1.eq.it1))) .and.         &
+                    allocated(sources_vertex_anu) .and. allocated(sources_vertex_snu)) then
+                if((igrid_coord.ge.100).and.(igrid_coord.lt.200).and.(.not.amr_tree_present).and. &
+                   (amr_xdim.eq.1).and.(amr_ydim.eq.1).and.(amr_zdim.eq.0).and.                   &
+                   allocated(amrray_finegrid_rsq).and.allocated(amrray_finegrid_th).and.          &
+                   allocated(cam_sph_topq).and.allocated(cam_sph_rc)) then
+                   cam4_mode = 11
+                elseif((igrid_coord.lt.100).and.amr_tree_present.and.amrray_leaf_flat_ready.and.  &
+                   (amr_xdim.eq.1).and.(amr_ydim.eq.1).and.(amr_zdim.eq.1).and.                   &
+                   allocated(amr_cell_corners)) then
+                   cam4_mode = 13
+                endif
+             endif
+          endif
+          !
+          if(use_bfs) then
+             if(incl_extlum.ne.0) then
+                allocate(extlum_t(1:nf_t))
+                do inuu=1,nf_t
+                   extlum_t(inuu) = find_extlumintens_interpol(camera_frequencies(it0+inuu-1))
                 enddo
+                init_v = extlum_t(1)
+             else
+                init_v = 0.d0
              endif
              !
-          enddo
+             ! Breadth-first Level 0: trace all coarse pixels in parallel
+             !
+             sub_thresh = max(pdx,pdy)
+             n_split    = 0
+             if(cam4_mode.gt.0) then
+                if((cam4_mode.eq.3).or.(cam4_mode.eq.13)) then
+                   dx_base_l = amr_grid_xi(2,1) - amr_grid_xi(1,1)
+                   abort_lvl = 0
+                   do while((abort_lvl.lt.30).and. &
+                            (sub_thresh.le.(dx_base_l / dble(ishft(1,abort_lvl)))*camera_refine_criterion))
+                      abort_lvl = abort_lvl + 1
+                   enddo
+                else
+                   abort_lvl = -1
+                endif
+                !$OMP PARALLEL DEFAULT(SHARED) &
+                !$OMP& PRIVATE(iy_b,ix_b,ix_l,iy_l,k4,px4,py4,tstop4,val4_st,cdx4,xs4,ys4,zs4,ds4,kx4,ky4) &
+                !$OMP& REDUCTION(+:npixtot_t,npixfine_t,n_split)
+                tstop4(1:4) = 1.d91
+                !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 8)
+                do iy_b=1,ny2
+                   do ix_b=1,nx2
+                      ix_l = 2*ix_b - 1
+                      iy_l = 2*iy_b - 1
+                      kx4(1) = ix_l;   ky4(1) = iy_l
+                      kx4(2) = ix_l+1; ky4(2) = iy_l
+                      kx4(3) = ix_l;   ky4(3) = iy_l+1
+                      kx4(4) = ix_l+1; ky4(4) = iy_l+1
+                      px4(1) = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                      px4(2) = camera_zoomcenter_x + ((ix_l  )-(0.5d0*(camera_image_nx-1)))*pdx
+                      px4(3) = px4(1)
+                      px4(4) = px4(2)
+                      py4(1) = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                      py4(2) = py4(1)
+                      py4(3) = camera_zoomcenter_y + ((iy_l  )-(0.5d0*(camera_image_ny-1)))*pdy
+                      py4(4) = py4(3)
+                      call camera_trace4_quad_cached(cam4_mode, nst_l, px4, py4, 0, .true., sub_thresh, &
+                                                     abort_lvl, init_v, 15, tstop4,                     &
+                                                     val4_st, cdx4, xs4, ys4, zs4, ds4)
+                      npixtot_t = npixtot_t + 4
+                      do k4=1,4
+                         if(sub_thresh.gt.cdx4(k4)*camera_refine_criterion) then
+                            split0(kx4(k4),ky4(k4)) = .true.
+                            n_split = n_split + 1
+                         else
+                            split0(kx4(k4),ky4(k4)) = .false.
+                            npixfine_t = npixfine_t + 1
+                            camera_rect_image_iquv(kx4(k4),ky4(k4),it0,1:nst_l) = val4_st(1:nst_l,k4)
+                         endif
+                      enddo
+                   enddo
+                enddo
+                !$OMP END DO
+                !$OMP END PARALLEL
+                !
+                ! Odd border pixels (if nx or ny is odd)
+                !
+                if((nx_even.lt.camera_image_nx).or.(ny_even.lt.camera_image_ny)) then
+                   allocate(intens_loc(1:camera_nrfreq,1:4))
+                   if(nx_even.lt.camera_image_nx) then
+                      ix_l = camera_image_nx
+                      px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                      do iy_l=1,ny_even
+                         py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                         call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+                         intens_loc(it0,1) = init_v
+                         if(nst_l.eq.4) intens_loc(it0,2:4) = 0.d0
+                         call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l, &
+                                                     dirx_l,diry_l,dirz_l,dist_l,cdx_l, &
+                                                     intens_loc,need_celldxmin=.true.,  &
+                                                     subpix_thresh=sub_thresh)
+                         npixtot_t = npixtot_t + 1
+                         if(sub_thresh.gt.cdx_l*camera_refine_criterion) then
+                            split0(ix_l,iy_l) = .true.
+                            n_split = n_split + 1
+                         else
+                            split0(ix_l,iy_l) = .false.
+                            npixfine_t = npixfine_t + 1
+                            camera_rect_image_iquv(ix_l,iy_l,it0,1:nst_l) = intens_loc(it0,1:nst_l)
+                         endif
+                      enddo
+                   endif
+                   if(ny_even.lt.camera_image_ny) then
+                      iy_l = camera_image_ny
+                      py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                      do ix_l=1,camera_image_nx
+                         px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                         call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+                         intens_loc(it0,1) = init_v
+                         if(nst_l.eq.4) intens_loc(it0,2:4) = 0.d0
+                         call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l, &
+                                                     dirx_l,diry_l,dirz_l,dist_l,cdx_l, &
+                                                     intens_loc,need_celldxmin=.true.,  &
+                                                     subpix_thresh=sub_thresh)
+                         npixtot_t = npixtot_t + 1
+                         if(sub_thresh.gt.cdx_l*camera_refine_criterion) then
+                            split0(ix_l,iy_l) = .true.
+                            n_split = n_split + 1
+                         else
+                            split0(ix_l,iy_l) = .false.
+                            npixfine_t = npixfine_t + 1
+                            camera_rect_image_iquv(ix_l,iy_l,it0,1:nst_l) = intens_loc(it0,1:nst_l)
+                         endif
+                      enddo
+                   endif
+                   deallocate(intens_loc)
+                endif
+             else
+                !$OMP PARALLEL DEFAULT(SHARED) &
+                !$OMP& PRIVATE(iy_l,ix_l,px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l,cdx_l,intens_loc) &
+                !$OMP& REDUCTION(+:npixtot_t,npixfine_t,n_split)
+                allocate(intens_loc(1:camera_nrfreq,1:4))
+                !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 16)
+                do iy_l=1,camera_image_ny
+                   do ix_l=1,camera_image_nx
+                      px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                      py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                      call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+                      if(incl_extlum.eq.0) then
+                         intens_loc(it0:it1,1:nst_l) = 0.d0
+                      else
+                         intens_loc(it0:it1,1) = extlum_t(1:nf_t)
+                         if(nst_l.eq.4) intens_loc(it0:it1,2:4) = 0.d0
+                      endif
+                      call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l, &
+                                                  dirx_l,diry_l,dirz_l,dist_l,cdx_l, &
+                                                  intens_loc,need_celldxmin=.true.,  &
+                                                  subpix_thresh=sub_thresh)
+                      npixtot_t = npixtot_t + 1
+                      if(sub_thresh.gt.cdx_l*camera_refine_criterion) then
+                         split0(ix_l,iy_l) = .true.
+                         n_split = n_split + 1
+                      else
+                         split0(ix_l,iy_l) = .false.
+                         npixfine_t = npixfine_t + 1
+                         camera_rect_image_iquv(ix_l,iy_l,it0:it1,1:nst_l) = intens_loc(it0:it1,1:nst_l)
+                      endif
+                   enddo
+                enddo
+                !$OMP END DO
+                deallocate(intens_loc)
+                !$OMP END PARALLEL
+             endif
+             !
+             ! Parallel breadth-first refinement levels 1..max_bfs_lev
+             !
+             if(n_split.gt.0) then
+                dx_prev = pdx
+                dy_prev = pdy
+                n_cur   = 4 * n_split
+                bfs_lev(1)%n = n_cur
+                allocate(bfs_lev(1)%parent(1:n_split))
+                allocate(bfs_lev(1)%px(1:n_cur), bfs_lev(1)%py(1:n_cur))
+                allocate(bfs_lev(1)%val(1:nf_t,1:nst_l,1:n_cur))
+                allocate(bfs_lev(1)%split(1:n_cur))
+                ip = 0
+                do iy_l=1,camera_image_ny
+                   py_p = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   do ix_l=1,camera_image_nx
+                      if(split0(ix_l,iy_l)) then
+                         ip = ip + 1
+                         bfs_lev(1)%parent(ip) = (iy_l - 1) * camera_image_nx + ix_l
+                         px_p = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                         c0   = 4 * (ip - 1)
+                         bfs_lev(1)%px(c0+1) = px_p - 0.25d0*dx_prev; bfs_lev(1)%py(c0+1) = py_p - 0.25d0*dy_prev
+                         bfs_lev(1)%px(c0+2) = px_p + 0.25d0*dx_prev; bfs_lev(1)%py(c0+2) = py_p - 0.25d0*dy_prev
+                         bfs_lev(1)%px(c0+3) = px_p - 0.25d0*dx_prev; bfs_lev(1)%py(c0+3) = py_p + 0.25d0*dy_prev
+                         bfs_lev(1)%px(c0+4) = px_p + 0.25d0*dx_prev; bfs_lev(1)%py(c0+4) = py_p + 0.25d0*dy_prev
+                      endif
+                   enddo
+                enddo
+                !
+                n_reached = 0
+                do ilev=1,max_bfs_lev
+                   dx_cur     = 0.5d0 * dx_prev
+                   dy_cur     = 0.5d0 * dy_prev
+                   max_dx_cur = max(dx_cur, dy_cur)
+                   nrrem      = camera_nrrefine - ilev
+                   n_cur      = bfs_lev(ilev)%n
+                   n_split    = 0
+                   chunk_bfs  = max(1, min(8, n_cur / 64))
+                   if((ilev.eq.max_bfs_lev).and.(nrrem.gt.0)) then
+                      !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(ic,intens_loc) &
+                      !$OMP& REDUCTION(+:npixtot_t,npixfine_t)
+                      allocate(intens_loc(1:camera_nrfreq,1:4))
+                      !$OMP DO SCHEDULE(DYNAMIC, 1)
+                      do ic=1,n_cur
+                         call camera_compute_one_pixel(camera_nrfreq,it0,it1, &
+                              bfs_lev(ilev)%px(ic),bfs_lev(ilev)%py(ic),dx_cur,dy_cur, &
+                              nrrem,intens_loc,-1,npixtot_t,npixfine_t)
+                         bfs_lev(ilev)%val(1:nf_t,1:nst_l,ic) = intens_loc(it0:it1,1:nst_l)
+                         bfs_lev(ilev)%split(ic) = .false.
+                      enddo
+                      !$OMP END DO
+                      deallocate(intens_loc)
+                      !$OMP END PARALLEL
+                   elseif(cam4_mode.gt.0) then
+                      if(nrrem.gt.0) then
+                         sub_thresh = max_dx_cur
+                      else
+                         sub_thresh = -1.d0
+                      endif
+                      if(((cam4_mode.eq.3).or.(cam4_mode.eq.13)).and.(sub_thresh.gt.0.d0)) then
+                         dx_base_l = amr_grid_xi(2,1) - amr_grid_xi(1,1)
+                         abort_lvl = 0
+                         do while((abort_lvl.lt.30).and. &
+                                  (sub_thresh.le.(dx_base_l / dble(ishft(1,abort_lvl)))*camera_refine_criterion))
+                            abort_lvl = abort_lvl + 1
+                         enddo
+                      else
+                         abort_lvl = -1
+                      endif
+                      n_p = n_cur / 4
+                      chunk_bfs = max(1, min(4, n_p / 32))
+                      !$OMP PARALLEL DEFAULT(SHARED) &
+                      !$OMP& PRIVATE(ip,c0,k4,ic,px4,py4,tstop4,val4_st,cdx4,xs4,ys4,zs4,ds4) &
+                      !$OMP& REDUCTION(+:npixtot_t,npixfine_t,n_split) REDUCTION(.or.:warn_res_l)
+                      tstop4(1:4) = 1.d91
+                      !$OMP DO SCHEDULE(DYNAMIC, chunk_bfs)
+                      do ip=1,n_p
+                         c0 = 4 * (ip - 1)
+                         px4(1:4) = bfs_lev(ilev)%px(c0+1:c0+4)
+                         py4(1:4) = bfs_lev(ilev)%py(c0+1:c0+4)
+                         call camera_trace4_quad_cached(cam4_mode, nst_l, px4, py4, 0, .true., sub_thresh, &
+                                                        abort_lvl, init_v, 15, tstop4,                     &
+                                                        val4_st, cdx4, xs4, ys4, zs4, ds4)
+                         npixtot_t = npixtot_t + 4
+                         do k4=1,4
+                            ic = c0 + k4
+                            if(max_dx_cur.gt.cdx4(k4)*camera_refine_criterion) then
+                               if(nrrem.gt.0) then
+                                  bfs_lev(ilev)%split(ic) = .true.
+                                  n_split = n_split + 1
+                               else
+                                  bfs_lev(ilev)%split(ic) = .false.
+                                  warn_res_l = .true.
+                                  bfs_lev(ilev)%val(1,1:nst_l,ic) = val4_st(1:nst_l,k4)
+                               endif
+                            else
+                               bfs_lev(ilev)%split(ic) = .false.
+                               npixfine_t = npixfine_t + 1
+                               bfs_lev(ilev)%val(1,1:nst_l,ic) = val4_st(1:nst_l,k4)
+                            endif
+                         enddo
+                      enddo
+                      !$OMP END DO
+                      !$OMP END PARALLEL
+                   else
+                      if(nrrem.gt.0) then
+                         sub_thresh = max_dx_cur
+                      else
+                         sub_thresh = -1.d0
+                      endif
+                      !$OMP PARALLEL DEFAULT(SHARED) &
+                      !$OMP& PRIVATE(ic,px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l,cdx_l,intens_loc) &
+                      !$OMP& REDUCTION(+:npixtot_t,npixfine_t,n_split) REDUCTION(.or.:warn_res_l)
+                      allocate(intens_loc(1:camera_nrfreq,1:4))
+                      !$OMP DO SCHEDULE(DYNAMIC, chunk_bfs)
+                      do ic=1,n_cur
+                         px_l = bfs_lev(ilev)%px(ic)
+                         py_l = bfs_lev(ilev)%py(ic)
+                         call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+                         if(incl_extlum.eq.0) then
+                            intens_loc(it0:it1,1:nst_l) = 0.d0
+                         else
+                            intens_loc(it0:it1,1) = extlum_t(1:nf_t)
+                            if(nst_l.eq.4) intens_loc(it0:it1,2:4) = 0.d0
+                         endif
+                         call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l, &
+                                                     dirx_l,diry_l,dirz_l,dist_l,cdx_l, &
+                                                     intens_loc,need_celldxmin=.true.,  &
+                                                     subpix_thresh=sub_thresh)
+                         npixtot_t = npixtot_t + 1
+                         if(max_dx_cur.gt.cdx_l*camera_refine_criterion) then
+                            if(nrrem.gt.0) then
+                               bfs_lev(ilev)%split(ic) = .true.
+                               n_split = n_split + 1
+                            else
+                               bfs_lev(ilev)%split(ic) = .false.
+                               warn_res_l = .true.
+                               bfs_lev(ilev)%val(1:nf_t,1:nst_l,ic) = intens_loc(it0:it1,1:nst_l)
+                            endif
+                         else
+                            bfs_lev(ilev)%split(ic) = .false.
+                            npixfine_t = npixfine_t + 1
+                            bfs_lev(ilev)%val(1:nf_t,1:nst_l,ic) = intens_loc(it0:it1,1:nst_l)
+                         endif
+                      enddo
+                      !$OMP END DO
+                      deallocate(intens_loc)
+                      !$OMP END PARALLEL
+                   endif
+                   n_reached = ilev
+                   if((n_split.eq.0).or.(ilev.eq.max_bfs_lev)) exit
+                   !
+                   ! Compact next refinement level in deterministic parent order
+                   !
+                   bfs_lev(ilev+1)%n = 4 * n_split
+                   allocate(bfs_lev(ilev+1)%parent(1:n_split))
+                   allocate(bfs_lev(ilev+1)%px(1:4*n_split), bfs_lev(ilev+1)%py(1:4*n_split))
+                   allocate(bfs_lev(ilev+1)%val(1:nf_t,1:nst_l,1:4*n_split))
+                   allocate(bfs_lev(ilev+1)%split(1:4*n_split))
+                   ip = 0
+                   do ic=1,n_cur
+                      if(bfs_lev(ilev)%split(ic)) then
+                         ip = ip + 1
+                         bfs_lev(ilev+1)%parent(ip) = ic
+                         px_p = bfs_lev(ilev)%px(ic)
+                         py_p = bfs_lev(ilev)%py(ic)
+                         c0   = 4 * (ip - 1)
+                         bfs_lev(ilev+1)%px(c0+1) = px_p - 0.25d0*dx_cur; bfs_lev(ilev+1)%py(c0+1) = py_p - 0.25d0*dy_cur
+                         bfs_lev(ilev+1)%px(c0+2) = px_p + 0.25d0*dx_cur; bfs_lev(ilev+1)%py(c0+2) = py_p - 0.25d0*dy_cur
+                         bfs_lev(ilev+1)%px(c0+3) = px_p - 0.25d0*dx_cur; bfs_lev(ilev+1)%py(c0+3) = py_p + 0.25d0*dy_cur
+                         bfs_lev(ilev+1)%px(c0+4) = px_p + 0.25d0*dx_cur; bfs_lev(ilev+1)%py(c0+4) = py_p + 0.25d0*dy_cur
+                      endif
+                   enddo
+                   dx_prev = dx_cur
+                   dy_prev = dy_cur
+                enddo
+                !
+                ! Deterministic bottom-up fold matching recursive (((c1+c2)+c3)+c4)*0.25 order
+                !
+                do ilev=n_reached,2,-1
+                   n_p = size(bfs_lev(ilev)%parent)
+                   !$OMP PARALLEL DO IF(n_p.ge.256) DEFAULT(SHARED) PRIVATE(ip,pidx,c0) SCHEDULE(STATIC)
+                   do ip=1,n_p
+                      pidx = bfs_lev(ilev)%parent(ip)
+                      c0   = 4 * (ip - 1)
+                      bfs_lev(ilev-1)%val(1:nf_t,1:nst_l,pidx) = &
+                           (((bfs_lev(ilev)%val(1:nf_t,1:nst_l,c0+1) + bfs_lev(ilev)%val(1:nf_t,1:nst_l,c0+2)) + &
+                             bfs_lev(ilev)%val(1:nf_t,1:nst_l,c0+3)) + bfs_lev(ilev)%val(1:nf_t,1:nst_l,c0+4)) * 0.25d0
+                   enddo
+                   !$OMP END PARALLEL DO
+                   deallocate(bfs_lev(ilev)%parent,bfs_lev(ilev)%px,bfs_lev(ilev)%py, &
+                              bfs_lev(ilev)%val,bfs_lev(ilev)%split)
+                   bfs_lev(ilev)%n = 0
+                enddo
+                n_p = size(bfs_lev(1)%parent)
+                !$OMP PARALLEL DO IF(n_p.ge.256) DEFAULT(SHARED) PRIVATE(ip,pidx,iy_l,ix_l,c0) SCHEDULE(STATIC)
+                do ip=1,n_p
+                   pidx = bfs_lev(1)%parent(ip)
+                   iy_l = (pidx - 1) / camera_image_nx + 1
+                   ix_l = pidx - (iy_l - 1) * camera_image_nx
+                   c0   = 4 * (ip - 1)
+                   camera_rect_image_iquv(ix_l,iy_l,it0:it1,1:nst_l) = &
+                        (((bfs_lev(1)%val(1:nf_t,1:nst_l,c0+1) + bfs_lev(1)%val(1:nf_t,1:nst_l,c0+2)) + &
+                          bfs_lev(1)%val(1:nf_t,1:nst_l,c0+3)) + bfs_lev(1)%val(1:nf_t,1:nst_l,c0+4)) * 0.25d0
+                enddo
+                !$OMP END PARALLEL DO
+                deallocate(bfs_lev(1)%parent,bfs_lev(1)%px,bfs_lev(1)%py, &
+                           bfs_lev(1)%val,bfs_lev(1)%split)
+                bfs_lev(1)%n = 0
+             endif
+             if(allocated(extlum_t)) deallocate(extlum_t)
+             !
+             if(camera_stokesvector) then
+                !$OMP PARALLEL DO COLLAPSE(2) DEFAULT(SHARED) PRIVATE(iy_l,ix_l,inuu,quvsq_l) &
+                !$OMP& REDUCTION(.or.:flag_quv_too_big) SCHEDULE(STATIC)
+                do iy_l=1,camera_image_ny
+                   do ix_l=1,camera_image_nx
+                      do inuu=it0,it1
+                         quvsq_l = camera_rect_image_iquv(ix_l,iy_l,inuu,2)**2 + &
+                                   camera_rect_image_iquv(ix_l,iy_l,inuu,3)**2 + &
+                                   camera_rect_image_iquv(ix_l,iy_l,inuu,4)**2
+                         if(quvsq_l.gt.0.d0) then
+                            if(camera_rect_image_iquv(ix_l,iy_l,inuu,1).eq.0.d0) then
+                               write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
+                               write(stdo,*) '    Warn author.'
+                               stop
+                            endif
+                            quvsq_l = quvsq_l / camera_rect_image_iquv(ix_l,iy_l,inuu,1)**2
+                            if(quvsq_l.gt.1.000001d0) flag_quv_too_big = .true.
+                         endif
+                      enddo
+                   enddo
+                enddo
+                !$OMP END PARALLEL DO
+             endif
+          elseif((cam4_mode.gt.0).and.(camera_nrrefine.le.0)) then
+             !
+             ! 4-ray AVX2 single-wavelength cached image without sub-pixeling (e.g., nofluxcons / localobserver)
+             !
+             if(abs(pdx-pdy).gt.1.d-6*(pdx+pdy)) then
+                write(stdo,*) 'ERROR in camera module: Non-square pixels not allowed.'
+                write(stdo,*) '  pdx = ',pdx,', pdy = ' ,pdy
+                stop
+             endif
+             if(incl_extlum.ne.0) then
+                init_v = find_extlumintens_interpol(camera_frequencies(it0))
+             else
+                init_v = 0.d0
+             endif
+             !$OMP PARALLEL DEFAULT(SHARED) &
+             !$OMP& PRIVATE(iy_b,ix_b,ix_l,iy_l,k4,px4,py4,tstop4,val4_st,cdx4,xs4,ys4,zs4,ds4,kx4,ky4) &
+             !$OMP& REDUCTION(+:npixtot_t,npixfine_t)
+             tstop4(1:4) = 1.d91
+             !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 8)
+             do iy_b=1,ny2
+                do ix_b=1,nx2
+                   ix_l = 2*ix_b - 1
+                   iy_l = 2*iy_b - 1
+                   kx4(1) = ix_l;   ky4(1) = iy_l
+                   kx4(2) = ix_l+1; ky4(2) = iy_l
+                   kx4(3) = ix_l;   ky4(3) = iy_l+1
+                   kx4(4) = ix_l+1; ky4(4) = iy_l+1
+                   px4(1) = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   px4(2) = camera_zoomcenter_x + ((ix_l  )-(0.5d0*(camera_image_nx-1)))*pdx
+                   px4(3) = px4(1)
+                   px4(4) = px4(2)
+                   py4(1) = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   py4(2) = py4(1)
+                   py4(3) = camera_zoomcenter_y + ((iy_l  )-(0.5d0*(camera_image_ny-1)))*pdy
+                   py4(4) = py4(3)
+                   call camera_trace4_quad_cached(cam4_mode, nst_l, px4, py4, 0, .false., -1.d0, &
+                                                  -1, init_v, 15, tstop4,                        &
+                                                  val4_st, cdx4, xs4, ys4, zs4, ds4)
+                   npixtot_t  = npixtot_t  + 4
+                   npixfine_t = npixfine_t + 4
+                   do k4=1,4
+                      camera_rect_image_iquv(kx4(k4),ky4(k4),it0,1:nst_l) = val4_st(1:nst_l,k4)
+                   enddo
+                enddo
+             enddo
+             !$OMP END DO
+             !$OMP END PARALLEL
+             if((nx_even.lt.camera_image_nx).or.(ny_even.lt.camera_image_ny)) then
+                allocate(intens_loc(1:camera_nrfreq,1:4))
+                if(nx_even.lt.camera_image_nx) then
+                   ix_l = camera_image_nx
+                   px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   do iy_l=1,ny_even
+                      py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                      call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                    camera_nrrefine,intens_loc,-1,           &
+                                                    npixtot_t,npixfine_t)
+                      camera_rect_image_iquv(ix_l,iy_l,it0,1:nst_l) = intens_loc(it0,1:nst_l)
+                   enddo
+                endif
+                if(ny_even.lt.camera_image_ny) then
+                   iy_l = camera_image_ny
+                   py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   do ix_l=1,camera_image_nx
+                      px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                      call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                    camera_nrrefine,intens_loc,-1,           &
+                                                    npixtot_t,npixfine_t)
+                      camera_rect_image_iquv(ix_l,iy_l,it0,1:nst_l) = intens_loc(it0,1:nst_l)
+                   enddo
+                endif
+                deallocate(intens_loc)
+             endif
+             if(camera_stokesvector) then
+                !$OMP PARALLEL DO COLLAPSE(2) DEFAULT(SHARED) PRIVATE(iy_l,ix_l,quvsq_l) &
+                !$OMP& REDUCTION(.or.:flag_quv_too_big) SCHEDULE(STATIC)
+                do iy_l=1,camera_image_ny
+                   do ix_l=1,camera_image_nx
+                      quvsq_l = camera_rect_image_iquv(ix_l,iy_l,it0,2)**2 + &
+                                camera_rect_image_iquv(ix_l,iy_l,it0,3)**2 + &
+                                camera_rect_image_iquv(ix_l,iy_l,it0,4)**2
+                      if(quvsq_l.gt.0.d0) then
+                         if(camera_rect_image_iquv(ix_l,iy_l,it0,1).eq.0.d0) then
+                            write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
+                            write(stdo,*) '    Warn author.'
+                            stop
+                         endif
+                         quvsq_l = quvsq_l / camera_rect_image_iquv(ix_l,iy_l,it0,1)**2
+                         if(quvsq_l.gt.1.000001d0) flag_quv_too_big = .true.
+                      endif
+                   enddo
+                enddo
+                !$OMP END PARALLEL DO
+             endif
+          else
+             !
+             ! Make a "normal" image in parallel across pixels
+             !
+             !$OMP PARALLEL IF(.not.camera_diagnostics_subpix) DEFAULT(SHARED) &
+             !$OMP& PRIVATE(iy_l,ix_l,px_l,py_l,inuu,quvsq_l,intens_loc) &
+             !$OMP& REDUCTION(.or.:flag_quv_too_big) REDUCTION(+:npixtot_t,npixfine_t)
+             allocate(intens_loc(1:camera_nrfreq,1:4))
+             !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 1)
+             do iy_l=1,camera_image_ny
+                do ix_l=1,camera_image_nx
+                   px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                 camera_nrrefine,intens_loc,-1,           &
+                                                 npixtot_t,npixfine_t)
+                   camera_rect_image_iquv(ix_l,iy_l,it0:it1,1) = intens_loc(it0:it1,1)
+                   if(camera_stokesvector) then
+                      camera_rect_image_iquv(ix_l,iy_l,it0:it1,2) = intens_loc(it0:it1,2)
+                      camera_rect_image_iquv(ix_l,iy_l,it0:it1,3) = intens_loc(it0:it1,3)
+                      camera_rect_image_iquv(ix_l,iy_l,it0:it1,4) = intens_loc(it0:it1,4)
+                      do inuu=it0,it1
+                         quvsq_l = intens_loc(inuu,2)**2 + &
+                                   intens_loc(inuu,3)**2 + &
+                                   intens_loc(inuu,4)**2
+                         if(quvsq_l.gt.0.d0) then
+                            if(intens_loc(inuu,1).eq.0.d0) then
+                               write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
+                               write(stdo,*) '    Warn author.'
+                               stop
+                            endif
+                            quvsq_l = quvsq_l / intens_loc(inuu,1)**2
+                            if(quvsq_l.gt.1.000001d0) then
+                               flag_quv_too_big = .true.
+                            endif
+                         endif
+                      enddo
+                   endif
+                enddo
+             enddo
+             !$OMP END DO
+             deallocate(intens_loc)
+             !$OMP END PARALLEL
+          endif
+          if(it0.eq.inu00) then
+             npixtot_l  = npixtot_t
+             npixfine_l = npixfine_t
+          endif
+          !
+          ! Add discrete point-source stars for this wavelength tile (reusing active cell cache)
+          !
+          if((camera_incl_stars.ne.0).and.(.not.star_sphere)) then
+             if(.not.allocated(star_spec).and.(nstars.gt.0)) then
+                write(stdo,*) 'WARNING in camera module: Stars not allocated.'
+                stop
+             endif
+             do istar=1,nstars
+                call camera_set_ray_stars_pntsrc(istar,x,y,z,dirx,diry,dirz,px,py,distance)
+                if((px.ge.camera_zoomcenter_x-camera_image_halfsize_x).and.  &
+                   (px.le.camera_zoomcenter_x+camera_image_halfsize_x).and.  &
+                   (py.ge.camera_zoomcenter_y-camera_image_halfsize_y).and.  &
+                   (py.le.camera_zoomcenter_y+camera_image_halfsize_y)) then
+                   idxx = floor((px-(camera_zoomcenter_x-camera_image_halfsize_x))/pdx)+1
+                   idxy = floor((py-(camera_zoomcenter_y-camera_image_halfsize_y))/pdy)+1
+                   if((idxx.lt.1).or.(idxx.gt.camera_image_nx).or.&
+                      (idxy.lt.1).or.(idxy.gt.camera_image_ny)) stop 8309
+                   do inu=it0,it1
+                      camera_intensity_iquv(inu,1) = &
+                           find_starlight_interpol(camera_frequencies(inu),istar)
+                      camera_intensity_iquv(inu,2) = 0.
+                      camera_intensity_iquv(inu,3) = 0.
+                      camera_intensity_iquv(inu,4) = 0.
+                   enddo
+                   call camera_serial_raytrace(camera_nrfreq,it0,it1,x,y,z,dirx,diry,dirz,distance, &
+                                               celldxmin,camera_intensity_iquv,need_celldxmin=.false.)
+                   if(camera_localobserver) then
+                      factor = pi*(star_r(istar)/distance)**2 / (pdx*pdy)
+                   else
+                      factor = pi*star_r(istar)**2 / (pdx*pdy)
+                   endif
+                   camera_rect_image_iquv(idxx,idxy,it0:it1,1) =                      &
+                         (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,it0:it1,1) + &
+                         factor * camera_intensity_iquv(it0:it1,1)
+                   if(camera_stokesvector) then
+                      camera_rect_image_iquv(idxx,idxy,it0:it1,2) = &
+                         (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,it0:it1,2)
+                      camera_rect_image_iquv(idxx,idxy,it0:it1,3) = &
+                         (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,it0:it1,3)
+                      camera_rect_image_iquv(idxx,idxy,it0:it1,4) = &
+                         (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,it0:it1,4)
+                   endif
+                endif
+             enddo
+          endif
        enddo
+       if(use_bfs) then
+          deallocate(split0,bfs_lev)
+          if(warn_res_l) camera_warn_resolution = .true.
+       endif
+       camera_subpixeling_npixtot  = npixtot_l
+       camera_subpixeling_npixfine = npixfine_l
        if(flag_quv_too_big) then
           write(stdo,*) 'WARNING: While making an image, I found an instance of Q^2+U^2+V^2>I^2...'
        endif
        !
-       ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (FINISH) ***
-       !
     else
        !
        ! Find the tau=1 surface (or any tau=tausurf surface)
-       !
-       ! Set the nrrefine to 0, and set the camera_tracemode to -3
        !
        backup_nrrefine  = camera_nrrefine
        backup_tracemode = camera_tracemode
        camera_nrrefine  = 0
        camera_tracemode = -3
        !
+       nf_tile = sources_cell_cache_max_nf(.false.,camera_tracemode)
+       if((nf_tile.le.0).or.(nf_tile.ge.nf_tot)) nf_tile = nf_tot
        warn_tausurf_problem = .false.
        !
-       do iy=1,camera_image_ny
-          do ix=1,camera_image_nx
-             !
-             ! Set the ray variables
-             !
-             px = camera_zoomcenter_x + ((ix-1)-(0.5d0*(camera_image_nx-1)))*pdx
-             py = camera_zoomcenter_y + ((iy-1)-(0.5d0*(camera_image_ny-1)))*pdy
-             !
-             ! Reset the camera_xyzsstop
-             !
-             camera_taustop(inu00:inu11) = 1d91
-             camera_xstop(inu00:inu11)   = -1d91
-             camera_ystop(inu00:inu11)   = -1d91
-             camera_zstop(inu00:inu11)   = -1d91
-             camera_dstop(inu00:inu11)   = -1d91
-             !
-             ! Now do a first ray trace, to find the total optical depth
-             !
-             call camera_compute_one_pixel(camera_nrfreq,inu00,inu11,px,py,pdx,pdy,    &
-                                           camera_nrrefine,camera_intensity_iquv,-1)
-             !
-             ! Check if anywhere the optical depth goes beyond 1d14*camera_tausurface
-             !
-             do inuu=inu00,inu11
-                if(camera_intensity_iquv(inuu,1).gt.1d14*camera_tausurface) then
-                   warn_tausurf_problem = .true.
-                endif
-             enddo
-             !
-             ! Compute the taustop
-             !
-             camera_taustop(inu00:inu11) = camera_intensity_iquv(inu00:inu11,1) - camera_tausurface
-             !
-             ! Reset xyzdstop (should not be necessary, but just for safety)
-             !
-             camera_xstop(inu00:inu11)   = -1d91
-             camera_ystop(inu00:inu11)   = -1d91
-             camera_zstop(inu00:inu11)   = -1d91
-             camera_dstop(inu00:inu11)   = -1d91
-             !
-             ! Now do the second ray trace, to find the tau=tausurface surface
-             !
-             call camera_compute_one_pixel(camera_nrfreq,inu00,inu11,px,py,pdx,pdy,    &
-                                           camera_nrrefine,camera_intensity_iquv,-1)
-             !
-             ! Put the resulting dstop into the image array
-             !
-             camera_rect_image_iquv(ix,iy,inu00:inu11,1) = camera_dstop(inu00:inu11)
-             !
-             ! If the big arrays for the xyz stop are available, then also store
-             ! these
-             !
-             if(allocated(camera_tausurface_x)) then
-                camera_tausurface_x(ix,iy,inu00:inu11) = camera_xstop(inu00:inu11)
-                camera_tausurface_y(ix,iy,inu00:inu11) = camera_ystop(inu00:inu11)
-                camera_tausurface_z(ix,iy,inu00:inu11) = camera_zstop(inu00:inu11)
+       do it0=inu00,inu11,nf_tile
+          it1  = min(inu11, it0 + nf_tile - 1)
+          nf_t = it1 - it0 + 1
+          npixtot_t  = 0
+          npixfine_t = 0
+          call sources_build_cell_cache(it0,it1,.false.,camera_tracemode)
+          !
+          cam4_mode = 0
+          if((nf_t.eq.1) .and. sources_cache_active .and. (sources_cache_inu0.eq.it0) .and. &
+             (sources_cache_inu1.eq.it1) .and. (.not.camera_secondorder) .and.              &
+             (.not.star_sphere) .and. (.not.camera_diagnostics_subpix) .and.                &
+             (.not.allocated(amrray_spheres_r)) .and. (.not.allocated(amrray_spheres_sphidx)) .and. &
+             (.not.amrray_selfcheck) .and. (igrid_type.lt.100) .and. (incl_thermbc.eq.0) .and.      &
+             (alignment_mode.eq.0) .and. (debug_check_all.eq.0)) then
+             if((igrid_coord.ge.100).and.(igrid_coord.lt.200).and.(.not.amr_tree_present).and. &
+                (amr_ydim.ne.0).and.(amr_zdim.eq.0).and.allocated(amrray_finegrid_rsq).and.    &
+                allocated(amrray_finegrid_th).and.allocated(cam_sph_topq).and.                 &
+                allocated(cam_sph_rc).and.(.not.((camera_maxdphi.gt.0.d0).and.dust_2daniso))) then
+                cam4_mode = 1
+             elseif((igrid_coord.ge.100).and.(igrid_coord.lt.200).and.(.not.amr_tree_present).and. &
+                (amr_ydim.ne.0).and.(amr_zdim.ne.0).and.allocated(amrray_finegrid_rsq).and.        &
+                allocated(amrray_finegrid_th).and.allocated(amrray_finegrid_ph).and.               &
+                allocated(cam_sph_topq).and.allocated(cam_sph_rc).and.                             &
+                (.not.((camera_maxdphi.gt.0.d0).and.dust_2daniso))) then
+                cam4_mode = 4
+             elseif((igrid_coord.lt.100).and.(.not.amr_tree_present)) then
+                cam4_mode = 2
+             elseif((igrid_coord.lt.100).and.amr_tree_present.and.amrray_leaf_flat_ready) then
+                cam4_mode = 3
              endif
+          endif
+          !
+          if(cam4_mode.gt.0) then
+             if(abs(pdx-pdy).gt.1.d-6*(pdx+pdy)) then
+                write(stdo,*) 'ERROR in camera module: Non-square pixels not allowed.'
+                write(stdo,*) '  pdx = ',pdx,', pdy = ' ,pdy
+                stop
+             endif
+             !$OMP PARALLEL DEFAULT(SHARED) &
+             !$OMP& PRIVATE(iy_b,ix_b,ix_l,iy_l,k4,p2_mask,px4,py4,tstop4,val4_st,cdx4,xs4,ys4,zs4,ds4,kx4,ky4) &
+             !$OMP& REDUCTION(.or.:warn_tausurf_problem) REDUCTION(+:npixtot_t,npixfine_t)
+             !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 8)
+             do iy_b=1,ny2
+                do ix_b=1,nx2
+                   ix_l = 2*ix_b - 1
+                   iy_l = 2*iy_b - 1
+                   kx4(1) = ix_l;   ky4(1) = iy_l
+                   kx4(2) = ix_l+1; ky4(2) = iy_l
+                   kx4(3) = ix_l;   ky4(3) = iy_l+1
+                   kx4(4) = ix_l+1; ky4(4) = iy_l+1
+                   px4(1) = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   px4(2) = camera_zoomcenter_x + ((ix_l  )-(0.5d0*(camera_image_nx-1)))*pdx
+                   px4(3) = px4(1)
+                   px4(4) = px4(2)
+                   py4(1) = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   py4(2) = py4(1)
+                   py4(3) = camera_zoomcenter_y + ((iy_l  )-(0.5d0*(camera_image_ny-1)))*pdy
+                   py4(4) = py4(3)
+                   !
+                   ! Pass 1: compute total optical depth for all 4 rays in AVX2
+                   !
+                   tstop4(1:4) = 1.d91
+                   call camera_trace4_quad_cached(cam4_mode, 1, px4, py4, 1, .false., -1.d0, &
+                                                  -1, 0.d0, 15, tstop4,                      &
+                                                  val4_st, cdx4, xs4, ys4, zs4, ds4)
+                   npixtot_t  = npixtot_t  + 4
+                   npixfine_t = npixfine_t + 4
+                   p2_mask = 0
+                   do k4=1,4
+                      if(val4_st(1,k4).gt.1.d14*camera_tausurface) warn_tausurf_problem = .true.
+                      tstop4(k4) = val4_st(1,k4) - camera_tausurface
+                      if(tstop4(k4).gt.0.d0) then
+                         p2_mask    = ior(p2_mask, ishft(1, k4-1))
+                         npixtot_t  = npixtot_t  + 1
+                         npixfine_t = npixfine_t + 1
+                      endif
+                   enddo
+                   xs4(1:4) = -1.d91; ys4(1:4) = -1.d91; zs4(1:4) = -1.d91; ds4(1:4) = -1.d91
+                   !
+                   ! Pass 2: masked 4-ray AVX2 trace stopping immediately upon crossing taustop
+                   !
+                   if(p2_mask.ne.0) then
+                      call camera_trace4_quad_cached(cam4_mode, 1, px4, py4, 1, .false., -1.d0, &
+                                                     -1, 0.d0, p2_mask, tstop4,                 &
+                                                     val4_st, cdx4, xs4, ys4, zs4, ds4)
+                   endif
+                   do k4=1,4
+                      camera_rect_image_iquv(kx4(k4),ky4(k4),it0,1) = ds4(k4)
+                      if(allocated(camera_tausurface_x)) then
+                         camera_tausurface_x(kx4(k4),ky4(k4),it0) = xs4(k4)
+                         camera_tausurface_y(kx4(k4),ky4(k4),it0) = ys4(k4)
+                         camera_tausurface_z(kx4(k4),ky4(k4),it0) = zs4(k4)
+                      endif
+                   enddo
+                enddo
+             enddo
+             !$OMP END DO
+             !$OMP END PARALLEL
              !
-          enddo
+             if((nx_even.lt.camera_image_nx).or.(ny_even.lt.camera_image_ny)) then
+                allocate(intens_loc(1:camera_nrfreq,1:4))
+                if(nx_even.lt.camera_image_nx) then
+                   ix_l = camera_image_nx
+                   px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   do iy_l=1,ny_even
+                      py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                      camera_taustop(it0) = 1.d91
+                      camera_xstop(it0) = -1.d91; camera_ystop(it0) = -1.d91
+                      camera_zstop(it0) = -1.d91; camera_dstop(it0) = -1.d91
+                      call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                    camera_nrrefine,intens_loc,-1,npixtot_t,npixfine_t)
+                      if(intens_loc(it0,1).gt.1.d14*camera_tausurface) warn_tausurf_problem = .true.
+                      camera_taustop(it0) = intens_loc(it0,1) - camera_tausurface
+                      camera_xstop(it0) = -1.d91; camera_ystop(it0) = -1.d91
+                      camera_zstop(it0) = -1.d91; camera_dstop(it0) = -1.d91
+                      if(camera_taustop(it0).gt.0.d0) then
+                         call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                       camera_nrrefine,intens_loc,-1,npixtot_t,npixfine_t)
+                      endif
+                      camera_rect_image_iquv(ix_l,iy_l,it0,1) = camera_dstop(it0)
+                      if(allocated(camera_tausurface_x)) then
+                         camera_tausurface_x(ix_l,iy_l,it0) = camera_xstop(it0)
+                         camera_tausurface_y(ix_l,iy_l,it0) = camera_ystop(it0)
+                         camera_tausurface_z(ix_l,iy_l,it0) = camera_zstop(it0)
+                      endif
+                   enddo
+                endif
+                if(ny_even.lt.camera_image_ny) then
+                   iy_l = camera_image_ny
+                   py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   do ix_l=1,camera_image_nx
+                      px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                      camera_taustop(it0) = 1.d91
+                      camera_xstop(it0) = -1.d91; camera_ystop(it0) = -1.d91
+                      camera_zstop(it0) = -1.d91; camera_dstop(it0) = -1.d91
+                      call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                    camera_nrrefine,intens_loc,-1,npixtot_t,npixfine_t)
+                      if(intens_loc(it0,1).gt.1.d14*camera_tausurface) warn_tausurf_problem = .true.
+                      camera_taustop(it0) = intens_loc(it0,1) - camera_tausurface
+                      camera_xstop(it0) = -1.d91; camera_ystop(it0) = -1.d91
+                      camera_zstop(it0) = -1.d91; camera_dstop(it0) = -1.d91
+                      if(camera_taustop(it0).gt.0.d0) then
+                         call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                       camera_nrrefine,intens_loc,-1,npixtot_t,npixfine_t)
+                      endif
+                      camera_rect_image_iquv(ix_l,iy_l,it0,1) = camera_dstop(it0)
+                      if(allocated(camera_tausurface_x)) then
+                         camera_tausurface_x(ix_l,iy_l,it0) = camera_xstop(it0)
+                         camera_tausurface_y(ix_l,iy_l,it0) = camera_ystop(it0)
+                         camera_tausurface_z(ix_l,iy_l,it0) = camera_zstop(it0)
+                      endif
+                   enddo
+                endif
+                deallocate(intens_loc)
+             endif
+          else
+             !$OMP PARALLEL DEFAULT(SHARED) &
+             !$OMP& PRIVATE(iy_l,ix_l,px_l,py_l,inuu,intens_loc,need_pass2) &
+             !$OMP& REDUCTION(.or.:warn_tausurf_problem) REDUCTION(+:npixtot_t,npixfine_t)
+             allocate(intens_loc(1:camera_nrfreq,1:4))
+             !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 16)
+             do iy_l=1,camera_image_ny
+                do ix_l=1,camera_image_nx
+                   px_l = camera_zoomcenter_x + ((ix_l-1)-(0.5d0*(camera_image_nx-1)))*pdx
+                   py_l = camera_zoomcenter_y + ((iy_l-1)-(0.5d0*(camera_image_ny-1)))*pdy
+                   camera_taustop(it0:it1) = 1d91
+                   camera_xstop(it0:it1)   = -1d91
+                   camera_ystop(it0:it1)   = -1d91
+                   camera_zstop(it0:it1)   = -1d91
+                   camera_dstop(it0:it1)   = -1d91
+                   !
+                   ! Pass 1: compute total optical depth
+                   !
+                   call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                 camera_nrrefine,intens_loc,-1,           &
+                                                 npixtot_t,npixfine_t)
+                   need_pass2 = .false.
+                   do inuu=it0,it1
+                      if(intens_loc(inuu,1).gt.1d14*camera_tausurface) then
+                         warn_tausurf_problem = .true.
+                      endif
+                      camera_taustop(inuu) = intens_loc(inuu,1) - camera_tausurface
+                      if(camera_taustop(inuu).gt.0.d0) need_pass2 = .true.
+                   enddo
+                   camera_xstop(it0:it1) = -1d91
+                   camera_ystop(it0:it1) = -1d91
+                   camera_zstop(it0:it1) = -1d91
+                   camera_dstop(it0:it1) = -1d91
+                   !
+                   ! Pass 2: only trace if tau_tot > tausurface for at least one frequency
+                   !
+                   if(need_pass2) then
+                      call camera_compute_one_pixel(camera_nrfreq,it0,it1,px_l,py_l,pdx,pdy, &
+                                                    camera_nrrefine,intens_loc,-1,           &
+                                                    npixtot_t,npixfine_t)
+                   endif
+                   camera_rect_image_iquv(ix_l,iy_l,it0:it1,1) = camera_dstop(it0:it1)
+                   if(allocated(camera_tausurface_x)) then
+                      camera_tausurface_x(ix_l,iy_l,it0:it1) = camera_xstop(it0:it1)
+                      camera_tausurface_y(ix_l,iy_l,it0:it1) = camera_ystop(it0:it1)
+                      camera_tausurface_z(ix_l,iy_l,it0:it1) = camera_zstop(it0:it1)
+                   endif
+                enddo
+             enddo
+             !$OMP END DO
+             deallocate(intens_loc)
+             !$OMP END PARALLEL
+          endif
+          if(it0.eq.inu00) then
+             npixtot_l  = npixtot_t
+             npixfine_l = npixfine_t
+          endif
        enddo
-       !
-       ! Print a warning if the tau exceeded the limit somewhere
+       camera_subpixeling_npixtot  = npixtot_l
+       camera_subpixeling_npixfine = npixfine_l
        !
        if(warn_tausurf_problem) then
           write(stdo,*) 'WARNING: The optical depth exceeded 1d14*tausurface, so the tau surface determination may go wrong.'
        endif
        !
-       ! Reset the original values of the tracemode and nrrefine
-       !
        camera_nrrefine  = backup_nrrefine
        camera_tracemode = backup_tracemode
-    endif
-    !
-    ! Add the discrete star sources. 
-    !
-    ! NOTE: Only for the mode in which stars are treated as point-sources.
-    !
-    if((camera_incl_stars.ne.0).and.(.not.star_sphere).and.(.not.dotausurf)) then
-       !
-       ! Do a check
-       !
-       if(.not.allocated(star_spec).and.(nstars.gt.0)) then
-          write(stdo,*) 'WARNING in camera module: Stars not allocated.'
-          stop
-       endif
-       !
-       ! Now add all stars
-       !
-       do istar=1,nstars
-          !
-          ! Set the starting position and direction of the ray, as well as
-          ! the location in the image
-          !
-          call camera_set_ray_stars_pntsrc(istar,x,y,z,dirx,diry,dirz,px,py,distance)
-          !
-          ! Check if this star is located in the image
-          !
-          if((px.ge.camera_zoomcenter_x-camera_image_halfsize_x).and.  &
-             (px.le.camera_zoomcenter_x+camera_image_halfsize_x).and.  &
-             (py.ge.camera_zoomcenter_y-camera_image_halfsize_y).and.  &
-             (py.le.camera_zoomcenter_y+camera_image_halfsize_y)) then
-             !
-             ! Find the indices of the pixel in which the star is
-             !
-             idxx = floor((px-(camera_zoomcenter_x-camera_image_halfsize_x))/pdx)+1
-             idxy = floor((py-(camera_zoomcenter_y-camera_image_halfsize_y))/pdy)+1
-             if((idxx.lt.1).or.(idxx.gt.camera_image_nx).or.&
-                (idxy.lt.1).or.(idxy.gt.camera_image_ny)) stop 8309
-             !
-             ! Set the intensity to the stellar spectrum
-             ! 
-             do inu=inu00,inu11
-                camera_intensity_iquv(inu,1) =                               &
-                     find_starlight_interpol(camera_frequencies(inu),istar)
-                camera_intensity_iquv(inu,2) = 0.
-                camera_intensity_iquv(inu,3) = 0.
-                camera_intensity_iquv(inu,4) = 0.
-             enddo
-             !
-             ! Do ray tracing
-             !
-             call camera_serial_raytrace(camera_nrfreq,inu00,inu11,x,y,z,dirx,diry,dirz,distance,  &
-                                  celldxmin,camera_intensity_iquv)
-             !
-             ! Compute the ratio starsurface / pixelsurface
-             !
-             if(camera_localobserver) then
-                factor = pi*(star_r(istar)/distance)**2 / (pdx*pdy)
-             else
-                factor = pi*star_r(istar)**2 / (pdx*pdy)
-             endif
-             !
-             ! Check if the point source assumption is violated. 
-             !
-!             if(factor.gt.1.d0) then
-!                write(stdo,*) 'ERROR in camera module: The image resolution is so'
-!                write(stdo,*) '      high that the stellar surface is no longer'
-!                write(stdo,*) '      small enough to be considered a point source.'
-!                write(stdo,*) '  NOTE: In the (hopefully near) future a mode will'
-!                write(stdo,*) '        be implemented to include non-point stars.'
-!                stop
-!             endif
-             !
-             ! Now modify the intensity of the pixel to include the star
-             ! Note: We always assume that the starlight is unpolarized
-             !
-             camera_rect_image_iquv(idxx,idxy,inu00:inu11,1) =                        &
-                   (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,inu00:inu11,1) +  &  
-                   factor * camera_intensity_iquv(inu00:inu11,1)
-             if(camera_stokesvector) then
-                camera_rect_image_iquv(idxx,idxy,inu00:inu11,2) =                     &
-                   (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,inu00:inu11,2)
-                camera_rect_image_iquv(idxx,idxy,inu00:inu11,3) =                     &
-                   (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,inu00:inu11,3)
-                camera_rect_image_iquv(idxx,idxy,inu00:inu11,4) =                     &
-                   (1.d0-factor) * camera_rect_image_iquv(idxx,idxy,inu00:inu11,4)
-             endif
-          endif
-       enddo
     endif
   end subroutine camera_make_rect_image_sub
   !
@@ -4454,7 +7433,8 @@ subroutine camera_write_image(img,ifill,noclip)
               open(unit=fflo,file='image.bout',status='replace',access='stream')
            endif
         else
-           open(unit=fflo,file='image.out')
+           filename = 'image.out'
+           open(unit=fflo,file=trim(filename),status='replace')
         endif
      else
         !
@@ -4486,7 +7466,7 @@ subroutine camera_write_image(img,ifill,noclip)
            else
               call make_indexed_filename_fill(base,img,ext,filename,ifill)
            endif
-           open(unit=fflo,file=filename)
+           open(unit=fflo,file=trim(filename),status='replace')
         endif
      endif
   else
@@ -4596,36 +7576,91 @@ subroutine camera_write_image(img,ifill,noclip)
      write(fflo,320) (1d4*cc/camera_frequencies(iinu),iinu=1,camera_nrfreq)
 320  format(E21.14)
      write(fflo,*) ' '
-     do iinu=1,camera_nrfreq
-        do iy=1,camera_image_ny
-           do ix=1,camera_image_nx
-              if(ns.eq.1) then
-                 if((camera_rect_image_iquv(ix,iy,iinu,1).gt.1d-97).or.donoclip) then
-                    write(fflo,333) camera_rect_image_iquv(ix,iy,iinu,1)
-333                 format(E21.14)
-                 else
-                    write(fflo,*) 0.d0
-                 endif
-              else
-                 dummy(1:4) = camera_rect_image_iquv(ix,iy,iinu,1:4)
-                 do is=1,ns
-                    if((abs(dummy(is)).le.1d-97).and.(.not.donoclip)) then
-                       dummy(is) = 0.d0
-                    endif
+     if(stdo.eq.6) then
+        !
+        ! Parallel lock-free buffered ASCII stream write (fast IEEE-754 C formatter, exact E21.14)
+        !
+        close(fflo)
+        open(unit=fflo,file=trim(filename),status='old',position='append', &
+             access='stream',form='unformatted')
+        block
+           character(len=1), parameter :: nl = new_line('a')
+           character(len=22), allocatable :: sbuf(:,:)
+           character(len=89), allocatable :: qbuf(:,:)
+           integer(c_int) :: nxc, noclip_c
+           logical :: par_fmt
+           nxc      = int(camera_image_nx, c_int)
+           noclip_c = merge(1_c_int, 0_c_int, donoclip)
+           par_fmt  = (camera_image_nx * camera_image_ny .ge. 4096)
+           if(ns.eq.1) then
+              allocate(sbuf(1:camera_image_nx,1:camera_image_ny))
+              !$OMP PARALLEL IF(par_fmt) DEFAULT(SHARED) PRIVATE(iinu,iy)
+              do iinu=1,camera_nrfreq
+                 !$OMP DO SCHEDULE(STATIC)
+                 do iy=1,camera_image_ny
+                    call radmc_fmt_e21_14_row(nxc, noclip_c, &
+                         camera_rect_image_iquv(1,iy,iinu,1), sbuf(1,iy))
                  enddo
-                 write(fflo,334) dummy(1:4)
-334              format(4(E21.14,1X))
-              endif
+                 !$OMP END DO
+                 !$OMP SINGLE
+                 write(fflo) sbuf, ' ' // nl
+                 !$OMP END SINGLE
+              enddo
+              !$OMP END PARALLEL
+              deallocate(sbuf)
+           else
+              allocate(qbuf(1:camera_image_nx,1:camera_image_ny))
+              !$OMP PARALLEL IF(par_fmt) DEFAULT(SHARED) PRIVATE(iinu,iy)
+              do iinu=1,camera_nrfreq
+                 !$OMP DO SCHEDULE(STATIC)
+                 do iy=1,camera_image_ny
+                    call radmc_fmt_e21_14_stokes_row(nxc, noclip_c,        &
+                         camera_rect_image_iquv(1,iy,iinu,1),              &
+                         camera_rect_image_iquv(1,iy,iinu,2),              &
+                         camera_rect_image_iquv(1,iy,iinu,3),              &
+                         camera_rect_image_iquv(1,iy,iinu,4), qbuf(1,iy))
+                 enddo
+                 !$OMP END DO
+                 !$OMP SINGLE
+                 write(fflo) qbuf, ' ' // nl
+                 !$OMP END SINGLE
+              enddo
+              !$OMP END PARALLEL
+              deallocate(qbuf)
+           endif
+        end block
+     else
+        do iinu=1,camera_nrfreq
+           do iy=1,camera_image_ny
+              do ix=1,camera_image_nx
+                 if(ns.eq.1) then
+                    if((camera_rect_image_iquv(ix,iy,iinu,1).gt.1d-97).or.donoclip) then
+                       write(fflo,333) camera_rect_image_iquv(ix,iy,iinu,1)
+333                    format(E21.14)
+                    else
+                       write(fflo,*) 0.d0
+                    endif
+                 else
+                    dummy(1:4) = camera_rect_image_iquv(ix,iy,iinu,1:4)
+                    do is=1,ns
+                       if((abs(dummy(is)).le.1d-97).and.(.not.donoclip)) then
+                          dummy(is) = 0.d0
+                       endif
+                    enddo
+                    write(fflo,334) dummy(1:4)
+334                 format(4(E21.14,1X))
+                 endif
+              enddo
            enddo
+           write(fflo,*) ' '
         enddo
-        write(fflo,*) ' '
-     enddo
+     endif
   endif
   if(stdo.eq.6) then
      !
      ! Output went to file, so close that file
      !
-     close(1)
+     close(fflo)
   else
      !
      ! Output went to standard output, so flush this
@@ -5407,7 +8442,8 @@ subroutine camera_ray1d_raytrace(nrfreq,x,y,z,dx,dy,dz,distance,celldxmin,&
                 ray_cart_x,ray_cart_y,ray_cart_z,                    &
                 ray_cart_dirx,ray_cart_diry,ray_cart_dirz,           &
                 ray_index,ray_indexnext,ray_ds,arrived,              &
-                levelnext=levelnext)
+                levelnext=levelnext,                                 &
+                skip_ptr=((.not.camera_secondorder).and.sources_cache_active))
            !
            ! Check if this cell is the smallest so far
            !
@@ -5658,9 +8694,21 @@ subroutine camera_ray1d_raytrace(nrfreq,x,y,z,dx,dy,dz,distance,celldxmin,&
            ! We are in a cell
            !
            if(amr_tree_present) then
-              amrray_cell => amr_index_to_leaf(ray_index)%link
+              if(.not.((igrid_coord.lt.100).and.amrray_leaf_flat_ready.and.(.not.camera_secondorder).and.sources_cache_active)) then
+                 if(associated(amrray_nextcell)) then
+                    amrray_cell => amrray_nextcell
+                 else
+                    amrray_cell => amr_index_to_leaf(ray_index)%link
+                 endif
+              endif
            else
-              call amr_regular_get_ixyz(ray_index,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+              if(amrray_ix_next.gt.0) then
+                 amrray_ix_curr = amrray_ix_next
+                 amrray_iy_curr = amrray_iy_next
+                 amrray_iz_curr = amrray_iz_next
+              else
+                 call amr_regular_get_ixyz(ray_index,amrray_ix_curr,amrray_iy_curr,amrray_iz_curr)
+              endif
            endif
         else
            nullify(amrray_cell)
@@ -6825,6 +9873,8 @@ subroutine camera_make_circ_image()
   ! Reset flag
   !
   camera_warn_resolution = .false.
+  call sources_invalidate_vertex_cache()
+  call camera_prep_ray_constants()
   !
   ! Message
   !
@@ -6975,6 +10025,113 @@ subroutine camera_make_circ_image()
         allocate(mc_frequencies(1:1),STAT=ierr)
      endif
      !
+     ! Batched multi-wavelength 2nd-order / Doppler-catching fast path
+     !
+     if(camera_secondorder .and. (camera_nrfreq.gt.1) .and. (.not.camera_localobserver) .and. &
+        (.not.domc) .and. (camera_tracemode.eq.1) .and. &
+        ((scattering_mode.eq.0).or.camera_scatsrc_allfreq)) then
+        block
+           integer :: nf_blk, nst_b, i0_blk, inu_f
+           integer(kind=8) :: bytes_per_nu
+           logical :: cont_is_zero
+           cont_is_zero = camera_catch_doppler_line .and. (.not.rt_incl_dust) .and. &
+                          (.not.rt_incl_gascont) .and. (.not.rt_incl_userdef_srcalp) .and. &
+                          (incl_stellarsrc.eq.0)
+           if(cont_is_zero) then
+              nf_blk = min(camera_nrfreq, 64)
+           else
+              nst_b        = merge(4, 1, camera_stokesvector)
+              bytes_per_nu = int(max(1, amr_nr_vertices), 8) * int(nst_b + 1, 8) * 8_8
+              nf_blk       = max(1, min(camera_nrfreq, int(64000000_8 / max(1_8, bytes_per_nu))))
+           endif
+           sources_localobserver = .false.
+           dirx = 0.d0; diry = 0.d0; dirz = 1.d0
+           ybk  = diry; zbk  = dirz
+           diry = camera_observer_cos_theta * ybk - camera_observer_sin_theta * zbk
+           dirz = camera_observer_sin_theta * ybk + camera_observer_cos_theta * zbk
+           xbk  = dirx; ybk  = diry
+           dirx = camera_observer_cos_phi * xbk + camera_observer_sin_phi * ybk
+           diry =-camera_observer_sin_phi * xbk + camera_observer_cos_phi * ybk
+           if(abs(dirx**2+diry**2+dirz**2-1.d0).gt.1d-6) then
+              write(stdo,*) 'ERROR in camera module: direction vector not OK.'
+              write(stdo,*) dirx,diry,dirz
+              stop
+           endif
+           ray_cart_dirx = dirx
+           ray_cart_diry = diry
+           ray_cart_dirz = dirz
+           !
+           do i0_blk=1,camera_nrfreq,nf_blk
+              inu0 = i0_blk
+              inu1 = min(camera_nrfreq, i0_blk + nf_blk - 1)
+              if(rt_incl_lines) then
+                 if(lines_maxnrlevels.gt.0) then
+                    call lines_find_active_lines_levels(camera_nrfreq, &
+                         camera_frequencies,inu0,inu1,lines_maxshift)
+                 else
+                    call lines_find_active_lines_linelist(camera_nrfreq, &
+                         camera_frequencies,inu0,inu1,lines_maxshift)
+                 endif
+                 if(camera_catch_doppler_line) then
+                    if(.not.(sources_vertex_dc_matches_active().and.allocated(sources_vertex_line_nup))) then
+                       call sources_invalidate_vertex_cache()
+                       if(allocated(sources_vertex_line_nup)) then
+                          !$OMP PARALLEL
+                          if(allocated(sources_local_line_ndown_curr)) deallocate(sources_local_line_ndown_curr)
+                          if(allocated(sources_local_line_nup_curr)) deallocate(sources_local_line_nup_curr)
+                          if(allocated(sources_local_line_ndown_prev)) deallocate(sources_local_line_ndown_prev)
+                          if(allocated(sources_local_line_nup_prev)) deallocate(sources_local_line_nup_prev)
+                          if(allocated(sources_local_line_ndown_end)) deallocate(sources_local_line_ndown_end)
+                          if(allocated(sources_local_line_nup_end)) deallocate(sources_local_line_nup_end)
+                          !$OMP END PARALLEL
+                          deallocate(sources_cell_line_ndown)
+                          deallocate(sources_cell_line_nup)
+                          deallocate(sources_vertex_line_ndown)
+                          deallocate(sources_vertex_line_nup)
+                       endif
+                       sources_vertex_lines_nractivetot = 0
+                       do ispec=1,lines_nr_species
+                          sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
+                               active_nrlines(ispec)
+                       enddo
+                       allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                       !$OMP PARALLEL
+                       allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
+                       allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
+                       !$OMP END PARALLEL
+                    endif
+                 endif
+              endif
+              if(inu1.gt.inu0) then
+                 call integer_to_string(inu1-inu0+1,strint)
+                 write(stdo,*) 'Ray-tracing images: '//trim(strint)//' wavelengths at once (2nd order)...'
+                 call sources_compute_snualphanu_at_vertices_multi(inu0,inu1,camera_stokesvector)
+                 if(sources_vertex_multi_active) then
+                    call camera_make_circ_image_sub(inu0,inu1)
+                 else
+                    do inu_f=inu0,inu1
+                       call sources_compute_snualphanu_at_vertices(inu_f,camera_stokesvector)
+                       call camera_make_circ_image_sub(inu_f,inu_f)
+                    enddo
+                 endif
+              else
+                 write(stdo,*) 'Ray-tracing image for lambda = ', &
+                      1d4*cc/camera_frequencies(inu0),' micron...'
+                 call sources_compute_snualphanu_at_vertices(inu0,camera_stokesvector)
+                 call camera_make_circ_image_sub(inu0,inu0)
+              endif
+           enddo
+           call sources_clear_vertex_multi()
+        end block
+     else
+     !
      ! Do a loop over all camera frequencies
      !
      do inu0=1,camera_nrfreq
@@ -7068,33 +10225,40 @@ subroutine camera_make_circ_image()
            ! corner-based line quantities
            !
            if(camera_catch_doppler_line) then
-              if(allocated(sources_vertex_line_nup)) then
-                 deallocate(sources_local_line_ndown_curr)
-                 deallocate(sources_local_line_nup_curr)
-                 deallocate(sources_local_line_ndown_prev)
-                 deallocate(sources_local_line_nup_prev)
-                 deallocate(sources_local_line_ndown_end)
-                 deallocate(sources_local_line_nup_end)
-                 deallocate(sources_cell_line_ndown)
-                 deallocate(sources_cell_line_nup)
-                 deallocate(sources_vertex_line_ndown)
-                 deallocate(sources_vertex_line_nup)
+              if(.not.(sources_vertex_dc_matches_active().and.allocated(sources_vertex_line_nup))) then
+                 call sources_invalidate_vertex_cache()
+                 if(allocated(sources_vertex_line_nup)) then
+                    !$OMP PARALLEL
+                    if(allocated(sources_local_line_ndown_curr)) deallocate(sources_local_line_ndown_curr)
+                    if(allocated(sources_local_line_nup_curr)) deallocate(sources_local_line_nup_curr)
+                    if(allocated(sources_local_line_ndown_prev)) deallocate(sources_local_line_ndown_prev)
+                    if(allocated(sources_local_line_nup_prev)) deallocate(sources_local_line_nup_prev)
+                    if(allocated(sources_local_line_ndown_end)) deallocate(sources_local_line_ndown_end)
+                    if(allocated(sources_local_line_nup_end)) deallocate(sources_local_line_nup_end)
+                    !$OMP END PARALLEL
+                    deallocate(sources_cell_line_ndown)
+                    deallocate(sources_cell_line_nup)
+                    deallocate(sources_vertex_line_ndown)
+                    deallocate(sources_vertex_line_nup)
+                 endif
+                 sources_vertex_lines_nractivetot = 0
+                 do ispec=1,lines_nr_species
+                    sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
+                         active_nrlines(ispec)
+                 enddo
+                 allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
+                 !$OMP PARALLEL
+                 allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
+                 allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
+                 !$OMP END PARALLEL
               endif
-              sources_vertex_lines_nractivetot = 0
-              do ispec=1,lines_nr_species
-                 sources_vertex_lines_nractivetot = sources_vertex_lines_nractivetot + &
-                      active_nrlines(ispec)
-              enddo
-              allocate(sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_cell_line_nup(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_cell_line_ndown(1:sources_vertex_lines_nractivetot,1:amr_nr_vertices_max))
-              allocate(sources_local_line_nup_curr(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_curr(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_nup_prev(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_prev(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_nup_end(1:sources_vertex_lines_nractivetot))
-              allocate(sources_local_line_ndown_end(1:sources_vertex_lines_nractivetot))
            endif
         endif
         !
@@ -7159,6 +10323,7 @@ subroutine camera_make_circ_image()
         call camera_make_circ_image_sub(inu0,inu1)
         !
      enddo
+     endif
      !
   endif
   !
@@ -7166,138 +10331,123 @@ subroutine camera_make_circ_image()
   !        A sub-subroutine for making the image
   !--------------------------------------------------------------
   !
+  cam_ray_precomp_valid = .false.
+  call sources_clear_cell_cache()
+  call sources_clear_vertex_multi()
   contains
   subroutine camera_make_circ_image_sub(inu00,inu11)
     implicit none
     integer :: inu00,inu11
-    integer :: inuu
-    integer :: backup_nrrefine,backup_tracemode
-    logical :: warn_tausurf_problem,flag_quv_too_big
-    double precision :: r,phi
+    integer :: inuu,ir_l,iphi_l,inu_l,nf_tot,nf_tile,it0,it1
+    logical :: flag_quv_too_big
+    double precision :: r,px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l
+    double precision :: dist_l,cdx_l,quvsq_l
+    double precision :: cosphi_arr(1:camera_image_nphi),sinphi_arr(1:camera_image_nphi)
+    double precision, allocatable :: intens_loc(:,:)
     !
-    ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (START) ***
+    ! Precompute cos/sin(phi) once and tile 1st-order cell cache if eligible
     !
-    flag_quv_too_big = .false.
-    do ir=1,camera_image_nr
-       r = cim_rc(ir)
-       do iphi=1,camera_image_nphi
-          phi = cim_pc(iphi)
-          !
-          ! Set the ray variables
-          !
-          px = r * cos(phi)
-          py = r * sin(phi)
-          !
-          ! Find the starting point and direction of this ray
-          !
-          call camera_set_ray(px,py,x,y,z,dirx,diry,dirz,distance)
-          !
-          ! Reset intensity
-          ! 
-          if(incl_extlum.eq.0) then
-             camera_intensity_iquv(inu00:inu11,1:4) = 0.d0
-          else
-             do inu=inu00,inu11
-                camera_intensity_iquv(inu,1)   = find_extlumintens_interpol(camera_frequencies(inu))
-                camera_intensity_iquv(inu,2:4) = 0.d0
-             enddo
-          endif
-          !
-          ! Call the ray-tracer 
-          !
-          call camera_serial_raytrace(camera_nrfreq,inu00,inu11,x,y,z,dirx,diry,dirz, &
-                                      distance,celldxmin,camera_intensity_iquv)
-          !
-          ! Put the result into the image array
-          !
-          camera_circ_image_iquv(ir,iphi,inu00:inu11,1) = camera_intensity_iquv(inu00:inu11,1)
-          if(camera_stokesvector) then
-             !
-             ! Copy also the other Stokes components
-             !
-             camera_circ_image_iquv(ir,iphi,inu00:inu11,2) = camera_intensity_iquv(inu00:inu11,2)
-             camera_circ_image_iquv(ir,iphi,inu00:inu11,3) = camera_intensity_iquv(inu00:inu11,3)
-             camera_circ_image_iquv(ir,iphi,inu00:inu11,4) = camera_intensity_iquv(inu00:inu11,4)
-             !
-             ! Self-consistency check
-             !
-             do inuu=inu00,inu11
-                quvsq = camera_intensity_iquv(inuu,2)**2 + &
-                        camera_intensity_iquv(inuu,3)**2 + &
-                        camera_intensity_iquv(inuu,4)**2
-                if(quvsq.gt.0.d0) then
-                   if(camera_intensity_iquv(inuu,1).eq.0.d0) then
-                      write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
-                      write(stdo,*) '    Warn author.'
-                      stop
-                   endif
-                   quvsq = quvsq / camera_intensity_iquv(inuu,1)**2
-                   if(quvsq.gt.1.000001d0) then
-                      flag_quv_too_big = .true.
-                   endif
-                endif
-             enddo
-          endif
-          !
-       enddo
+    do iphi_l=1,camera_image_nphi
+       cosphi_arr(iphi_l) = cos(cim_pc(iphi_l))
+       sinphi_arr(iphi_l) = sin(cim_pc(iphi_l))
     enddo
+    nf_tot  = inu11 - inu00 + 1
+    nf_tile = sources_cell_cache_max_nf(camera_stokesvector,camera_tracemode)
+    if((nf_tile.le.0).or.(nf_tile.ge.nf_tot)) nf_tile = nf_tot
+    flag_quv_too_big = .false.
     !
-    ! *** NEAR FUTURE: PUT OPENMP DIRECTIVES HERE (FINISH) ***
+    do it0=inu00,inu11,nf_tile
+       it1 = min(inu11, it0 + nf_tile - 1)
+       call sources_build_cell_cache(it0,it1,camera_stokesvector,camera_tracemode)
+       !
+       !$OMP PARALLEL DEFAULT(SHARED) &
+       !$OMP& PRIVATE(ir_l,iphi_l,r,px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l, &
+       !$OMP& dist_l,cdx_l,inu_l,inuu,quvsq_l,intens_loc) &
+       !$OMP& REDUCTION(.or.:flag_quv_too_big)
+       allocate(intens_loc(1:camera_nrfreq,1:4))
+       !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC, 8)
+       do ir_l=1,camera_image_nr
+          do iphi_l=1,camera_image_nphi
+             r    = cim_rc(ir_l)
+             px_l = r * cosphi_arr(iphi_l)
+             py_l = r * sinphi_arr(iphi_l)
+             call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+             if(incl_extlum.eq.0) then
+                if(camera_stokesvector) then
+                   intens_loc(it0:it1,1:4) = 0.d0
+                else
+                   intens_loc(it0:it1,1) = 0.d0
+                endif
+             else
+                do inu_l=it0,it1
+                   intens_loc(inu_l,1) = find_extlumintens_interpol(camera_frequencies(inu_l))
+                   if(camera_stokesvector) intens_loc(inu_l,2:4) = 0.d0
+                enddo
+             endif
+             call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l,       &
+                                         dirx_l,diry_l,dirz_l,dist_l,cdx_l,intens_loc, &
+                                         need_celldxmin=.false.)
+             camera_circ_image_iquv(ir_l,iphi_l,it0:it1,1) = intens_loc(it0:it1,1)
+             if(camera_stokesvector) then
+                camera_circ_image_iquv(ir_l,iphi_l,it0:it1,2) = intens_loc(it0:it1,2)
+                camera_circ_image_iquv(ir_l,iphi_l,it0:it1,3) = intens_loc(it0:it1,3)
+                camera_circ_image_iquv(ir_l,iphi_l,it0:it1,4) = intens_loc(it0:it1,4)
+                do inuu=it0,it1
+                   quvsq_l = intens_loc(inuu,2)**2 + &
+                             intens_loc(inuu,3)**2 + &
+                             intens_loc(inuu,4)**2
+                   if(quvsq_l.gt.0.d0) then
+                      if(intens_loc(inuu,1).eq.0.d0) then
+                         write(stdo,*) 'INTERNAL ERROR: Q^2+U^2+V^2>0 but I=0...'
+                         write(stdo,*) '    Warn author.'
+                         stop
+                      endif
+                      quvsq_l = quvsq_l / intens_loc(inuu,1)**2
+                      if(quvsq_l.gt.1.000001d0) then
+                         flag_quv_too_big = .true.
+                      endif
+                   endif
+                enddo
+             endif
+          enddo
+       enddo
+       !$OMP END DO
+       deallocate(intens_loc)
+       !$OMP END PARALLEL
+       !
+       ! Add the central star (star 1) for this wavelength tile
+       !
+       if((camera_incl_stars.ne.0).and.(nstars.ge.1)) then
+          px_l = 0.d0
+          py_l = 0.d0
+          call camera_set_ray(px_l,py_l,x_l,y_l,z_l,dirx_l,diry_l,dirz_l,dist_l)
+          x_l  = dirx_l * star_r(1)
+          y_l  = diry_l * star_r(1)
+          z_l  = dirz_l * star_r(1)
+          do inu_l=it0,it1
+             camera_intensity_iquv(inu_l,1) = &
+                  find_starlight_interpol(camera_frequencies(inu_l),1)
+             camera_intensity_iquv(inu_l,2:4) = 0.d0
+          enddo
+          call camera_serial_raytrace(camera_nrfreq,it0,it1,x_l,y_l,z_l, &
+                                      dirx_l,diry_l,dirz_l,dist_l,cdx_l, &
+                                      camera_intensity_iquv,need_celldxmin=.false.)
+          do iphi_l=1,camera_image_nphi
+             camera_circ_image_iquv(0,iphi_l,it0:it1,1) = camera_intensity_iquv(it0:it1,1)
+             if(camera_stokesvector) then
+                camera_circ_image_iquv(0,iphi_l,it0:it1,2) = camera_intensity_iquv(it0:it1,2)
+                camera_circ_image_iquv(0,iphi_l,it0:it1,3) = camera_intensity_iquv(it0:it1,3)
+                camera_circ_image_iquv(0,iphi_l,it0:it1,4) = camera_intensity_iquv(it0:it1,4)
+             endif
+          enddo
+       else
+          camera_circ_image_iquv(0,1:camera_image_nphi,it0:it1,:) = 0.d0
+       endif
+    enddo
     !
     if(flag_quv_too_big) then
        write(stdo,*) 'WARNING: While making an image, I found an instance of Q^2+U^2+V^2>I^2...'
     endif
-    !
-    ! Add the central star (star 1)
-    ! 
-    if((camera_incl_stars.ne.0).and.(nstars.ge.1)) then
-       !
-       ! The starting point of this ray is at the stellar surface
-       ! Assuming that dirx, diry and dirz are already computed above
-       !
-       px = 0.d0
-       py = 0.d0
-       x  = dirx * star_r(1)
-       y  = diry * star_r(1)
-       z  = dirz * star_r(1)
-       !
-       ! Reset intensity to the stellar intensity
-       ! 
-       do inu=inu00,inu11
-          camera_intensity_iquv(inu,1)   =                               &
-               find_starlight_interpol(camera_frequencies(inu),1)
-          camera_intensity_iquv(inu,2:4) = 0.d0
-       enddo
-       !
-       ! Call the ray-tracer 
-       !
-       call camera_serial_raytrace(camera_nrfreq,inu00,inu11,x,y,z,dirx,diry,dirz, &
-                                   distance,celldxmin,camera_intensity_iquv)
-       !
-       ! Put the result into the image array
-       !
-       ! Note: since the star has no phi-dependence we put this into all phi
-       !
-       do iphi=1,camera_image_nphi
-          camera_circ_image_iquv(0,iphi,inu00:inu11,1) = camera_intensity_iquv(inu00:inu11,1)
-          if(camera_stokesvector) then
-             !
-             ! Copy also the other Stokes components
-             !
-             camera_circ_image_iquv(0,iphi,inu00:inu11,2) = camera_intensity_iquv(inu00:inu11,2)
-             camera_circ_image_iquv(0,iphi,inu00:inu11,3) = camera_intensity_iquv(inu00:inu11,3)
-             camera_circ_image_iquv(0,iphi,inu00:inu11,4) = camera_intensity_iquv(inu00:inu11,4)
-          endif
-       enddo
-    else
-       !
-       ! If there is no star, then put this to 0. 
-       !
-       camera_circ_image_iquv(0,1:camera_image_nphi,inu00:inu11,:) = 0.d0
-    endif
-    !
-    ! For now we do not allow more than 1 star in the spherical images.
-    ! If I add this later, it will be here.
     !
   end subroutine camera_make_circ_image_sub
   !
@@ -7667,26 +10817,22 @@ subroutine pol_integrate_rt_aligned(int_iquv,dir,svec,aligndir,aligneff,inu0,inu
   double precision :: para_alpabs_eff,orth_alpabs_eff
   double precision :: aligned_alpha_opuv(1:4),xp(1:4)
   double precision :: aligned_snu_opuv(1:4),exptau_opuv(1:4),exptau1_opuv(1:4)
+  double precision :: xx_bpl,invT_bpl,om_epspo,dd_sp,dt_sp
+  double precision, parameter :: explargest = 709.78271d0
+  integer :: k_op
   !
-  !################################
-  ! Test normalization; can be removed after testing
-  dum = aligndir(1)*aligndir(1)+aligndir(2)*aligndir(2)+aligndir(3)*aligndir(3)
-  if(abs(dum-1.d0).gt.1d-6) stop 30511
-  dum = svec(1)*svec(1)+svec(2)*svec(2)+svec(3)*svec(3)
-  if(abs(dum-1.d0).gt.1d-6) stop 30512
-  dum = dir(1)*dir(1)+dir(2)*dir(2)+dir(3)*dir(3)
-  if(abs(dum-1.d0).gt.1d-6) stop 30513
-  !################################
+  if(debug_check_all.eq.1) then
+     dum = aligndir(1)*aligndir(1)+aligndir(2)*aligndir(2)+aligndir(3)*aligndir(3)
+     if(abs(dum-1.d0).gt.1d-6) stop 30511
+     dum = svec(1)*svec(1)+svec(2)*svec(2)+svec(3)*svec(3)
+     if(abs(dum-1.d0).gt.1d-6) stop 30512
+     dum = dir(1)*dir(1)+dir(2)*dir(2)+dir(3)*dir(3)
+     if(abs(dum-1.d0).gt.1d-6) stop 30513
+  endif
   !
-  ! Calculate the cos(eta) between the line-of-sight direction and the
-  ! alignment direction.
+  ! Calculate the cos(eta) between the line-of-sight direction and the alignment direction.
   !
   cosb      = aligndir(1)*dir(1) + aligndir(2)*dir(2) + aligndir(3)*dir(3)
-  !
-  ! Compute the temporary s-vector that is aligned with the alignment
-  ! direction, but still perpendicular to the line-of-sight direction.
-  ! In other words: the projected alignment direction.
-  !
   salign(1) = aligndir(1) - cosb*dir(1)
   salign(2) = aligndir(2) - cosb*dir(2)
   salign(3) = aligndir(3) - cosb*dir(3)
@@ -7696,40 +10842,22 @@ subroutine pol_integrate_rt_aligned(int_iquv,dir,svec,aligndir,aligneff,inu0,inu
      salign(2) = svec(2)
      salign(3) = svec(3)
   else
-     salign(1) = salign(1) / dum
-     salign(2) = salign(2) / dum
-     salign(3) = salign(3) / dum
+     dum = 1.d0 / dum
+     salign(1) = salign(1) * dum
+     salign(2) = salign(2) * dum
+     salign(3) = salign(3) * dum
   endif
-  !
-  !################################
-  ! Test if new vector is indeed perpendicular to n
-  dum = salign(1)*dir(1) + salign(2)*dir(2) + salign(3)*dir(3)
-  if(abs(dum).gt.1d-4) stop 30514
-  dum = salign(1)*salign(1) + salign(2)*salign(2) + salign(3)*salign(3)
-  if(abs(dum-1.d0).gt.1d-4) stop 30515
-  !################################
-  !
-  ! Determine the cos(ang) between the line-of-sight and the 
-  ! aligndir. This is necessary to compute the ratio of the
-  ! absorption opacity in parallel and orthogonal directions
-  ! with respect to the salign vector. We are only interested
-  ! in the absolute value, because we assume that the grains
-  ! are ellipsoidal without top/bottom asymmetry. If cosb=1
-  ! then the alignment vector was already in the plane of the
-  ! sky, which means that we have (assuming the grains are 
-  ! oblate with the minor axis aligned with the alignment
-  ! vector) the strongest ratio of parallel vs orthogonal.
-  ! If cosb=0, then parallel and orthogonal are the same.
-  ! Note: we already computed cosb. Now only abs().
-  !
+  if(debug_check_all.eq.1) then
+     dum = salign(1)*dir(1) + salign(2)*dir(2) + salign(3)*dir(3)
+     if(abs(dum).gt.1d-4) stop 30514
+     dum = salign(1)*salign(1) + salign(2)*salign(2) + salign(3)*salign(3)
+     if(abs(dum-1.d0).gt.1d-4) stop 30515
+  endif
   cosb = abs(cosb)
-  !################################
-  ! Stupidity test. Can be removed after testing.
-  if(cosb.gt.1.0001d0) stop 30517
-  !################################
+  if(debug_check_all.eq.1) then
+     if(cosb.gt.1.0001d0) stop 30517
+  endif
   if(cosb.ge.1.d0) cosb = 0.999999d0
-  !
-  ! Interpolate the angular grid
   !
   call hunt(sources_align_mu,sources_align_munr,cosb,iop)
   if(iop.ge.sources_align_munr) then
@@ -7742,180 +10870,91 @@ subroutine pol_integrate_rt_aligned(int_iquv,dir,svec,aligndir,aligneff,inu0,inu
   endif
   epspo = (cosb-sources_align_mu(iop)) /                  &
           (sources_align_mu(iop+1)-sources_align_mu(iop)) 
-  !################################
-  ! Stupidity test. Can be removed after testing.
-  if(epspo.gt.1.d0) stop 30519
-  if(epspo.lt.0.d0) stop 30520
-  !################################
-  !
-  ! Determine the cos(ang) between this salign and the S-vector 
-  ! of the incoming light along the line-of-sight (i.e. the 
-  ! global S-vector of the image, i.e. svec(:))
-  !
+  om_epspo = 1.d0 - epspo
+  aligneff1 = 1.d0 - aligneff
+  if(debug_check_all.eq.1) then
+     if(epspo.gt.1.d0) stop 30519
+     if(epspo.lt.0.d0) stop 30520
+  endif
   cosa = salign(1)*svec(1) + salign(2)*svec(2) + salign(3)*svec(3)
-  !
-  ! Now the cross- and inner product formula for finding sin(a). The sign
-  ! convention is such that if the alignment S-vector is
-  ! counter-clockwise from the incoming light S-vector when the photon
-  ! propagation direction is pointing toward the observer, then the angle
-  ! is positive.
-  !
   sina = ( svec(2)*salign(3) - svec(3)*salign(2) ) * dir(1) + &
          ( svec(3)*salign(1) - svec(1)*salign(3) ) * dir(2) + &
          ( svec(1)*salign(2) - svec(2)*salign(1) ) * dir(3)
-  !
-  ! Since we need cos(2*ang) and sin(2*ang) for the rotation of the
-  ! Stokes vector, we compute them here.
-  !
   cos2a = cosa**2 - sina**2
   sin2a = 2d0*sina*cosa
-  !
-  !################################
-  ! Test if sin2a^2 + cos2a^2 = 1
-  dum = cos2a*cos2a + sin2a*sin2a
-  if(abs(dum-1.0).gt.1d-6) stop 30516
-  !################################
+  if(debug_check_all.eq.1) then
+     dum = cos2a*cos2a + sin2a*sin2a
+     if(abs(dum-1.0).gt.1d-6) stop 30516
+  endif
   !
   ! Now loop over frequency
   !
   do inu=inu0,inu1
-     !
-     ! Rotate the Stokes vector of the incoming photon to the new S-vector
-     !
      aligned_iquv(1) =  int_iquv(inu,1)
      aligned_iquv(2) =  int_iquv(inu,2)*cos2a + int_iquv(inu,3)*sin2a
      aligned_iquv(3) = -int_iquv(inu,2)*sin2a + int_iquv(inu,3)*cos2a
      aligned_iquv(4) =  int_iquv(inu,4)
-     !
-     ! Now change from Stokes IQUV to OPUV with O being orthogonal
-     ! to the alignment direction salign, and P being parallel
-     ! to the alignment direction salign.
-     !
      aligned_opuv(1) =  0.5d0 * ( aligned_iquv(1) + aligned_iquv(2) )
      aligned_opuv(2) =  0.5d0 * ( aligned_iquv(1) - aligned_iquv(2) )
      aligned_opuv(3) =  aligned_iquv(3) 
      aligned_opuv(4) =  aligned_iquv(4) 
-     !
-     ! Now rotate the Stokes vector of the scattering and non-dust 
-     ! source to the new S-vector
-     !
-     aligned_jnu_iquv(1) =  src0(inu,1)
-     aligned_jnu_iquv(2) =  src0(inu,2)*cos2a + src0(inu,3)*sin2a
-     aligned_jnu_iquv(3) = -src0(inu,2)*sin2a + src0(inu,3)*cos2a
-     aligned_jnu_iquv(4) =  src0(inu,4)
-     !
-     ! Note, however, that src0 is the source function, not the 
-     ! emissivity. So multiply by alpha.
-     !
-     aligned_jnu_iquv(:)  = aligned_jnu_iquv(:) * alp0(inu)
-     !
-     ! Now change from Stokes IQUV to OPUV with O being orthogonal
-     ! to the alignment direction salign, and P being parallel
-     ! to the alignment direction salign.
-     !
+     aligned_jnu_iquv(1) =  src0(inu,1) * alp0(inu)
+     aligned_jnu_iquv(2) = ( src0(inu,2)*cos2a + src0(inu,3)*sin2a ) * alp0(inu)
+     aligned_jnu_iquv(3) = (-src0(inu,2)*sin2a + src0(inu,3)*cos2a ) * alp0(inu)
+     aligned_jnu_iquv(4) =  src0(inu,4) * alp0(inu)
      aligned_jnu_opuv(1)  =  0.5d0 * ( aligned_jnu_iquv(1) + aligned_jnu_iquv(2) )
      aligned_jnu_opuv(2)  =  0.5d0 * ( aligned_jnu_iquv(1) - aligned_jnu_iquv(2) )
      aligned_jnu_opuv(3)  =  aligned_jnu_iquv(3) 
      aligned_jnu_opuv(4)  =  aligned_jnu_iquv(4) 
-     !
-     ! Now add to the absorption coefficient the non-dust isotropic absorption
-     ! and the angle-averaged scattering opacity
-     !
-     ! NOTE: Here we still assume that the scattering extinction is
-     !       angle-independent! In the future, when also scattering 
-     !       off aligned grains is included, this must also be
-     !       split into orth and para. That would mean that we would
-     !       have to subtract again the angle-averaged scattering
-     !       opacity and add the orientation-dependent version. That
-     !       is rather "ugly" (it would have been cleaner if the
-     !       alp0 would not contain the scattering opacity at all),
-     !       but since we decided (ages ago!) that sources_get_src_alp()
-     !       returns the source function src=S_nu instead of the 
-     !       emissivity src=j_nu, and since there are code-technical
-     !       reasons to keep the scattering source function in the
-     !       sources_get_src_alp() routine, there is no other way than
-     !       this ugly way. 
-     !
      aligned_alpha_opuv(:) = alp0(inu)
-     !
-     ! Now we must do a loop over the dust species
-     ! 
      do ispec=1,dust_nr_species
-        !
-        ! Now the absorption opacity
-        !
-        ! ...First get the angle-averaged absorption opacity
-        !
-        alpabs = dustdens(ispec) * sources_dustkappa_a(inu,ispec)
-        !
-        ! ...Then compute the orth and para versions
-        !
+        dd_sp = dustdens(ispec)
+        if(dd_sp.le.0.d0) cycle
+        alpabs = dd_sp * sources_dustkappa_a(inu,ispec)
         orth_alpabs = alpabs *                                    &
-             ( (1.d0-epspo)*sources_align_orth(iop,inu,ispec) +   &
-                      epspo*sources_align_orth(iop+1,inu,ispec) )
+             ( om_epspo*sources_align_orth(iop,inu,ispec) +       &
+                  epspo*sources_align_orth(iop+1,inu,ispec) )
         para_alpabs = alpabs *                                    &
-             ( (1.d0-epspo)*sources_align_para(iop,inu,ispec) +   &
-                      epspo*sources_align_para(iop+1,inu,ispec) )
-        !
-        ! ...The grains may not be perfectly aligned. Here aligneff is the
-        !    efficiency of alignment. If aligneff==1.0 then the grains are
-        !    perfectly aligned. If aligneff=0.0 the grains are not aligned
-        !    at all. Partial alignment (0<aligneff<1) is treated as a linear
-        !    sum of aligned and non-aligned opacities.
-        !
-        aligneff1       = 1.d0 - aligneff
+             ( om_epspo*sources_align_para(iop,inu,ispec) +       &
+                  epspo*sources_align_para(iop+1,inu,ispec) )
         orth_alpabs_eff = aligneff*orth_alpabs + aligneff1*alpabs
         para_alpabs_eff = aligneff*para_alpabs + aligneff1*alpabs
-        !
-        ! ...Then add
-        !
         dum                   = 0.5d0 * ( orth_alpabs_eff + para_alpabs_eff )
         aligned_alpha_opuv(1) = aligned_alpha_opuv(1) + orth_alpabs_eff
         aligned_alpha_opuv(2) = aligned_alpha_opuv(2) + para_alpabs_eff
         aligned_alpha_opuv(3) = aligned_alpha_opuv(3) + dum
         aligned_alpha_opuv(4) = aligned_alpha_opuv(4) + dum
-        !
-        ! Now add the polarized thermal emission of the aligned
-        ! grains
-        !
-        ! NOTE: The factor 0.5d0*bpl is because I_orth = 0.5*(I+Q)
-        !       and I_para = 0.5*(I-Q), so both take care of 50% of
-        !       the thermal emission
-        !
-        bpl = bplanck(dusttemp(ispec),sources_frequencies(inu))
-        aligned_jnu_opuv(1)   = aligned_jnu_opuv(1) + 0.5d0*orth_alpabs_eff*bpl
-        aligned_jnu_opuv(2)   = aligned_jnu_opuv(2) + 0.5d0*para_alpabs_eff*bpl
+        dt_sp = dusttemp(ispec)
+        if(dt_sp.gt.0.d0) then
+           xx_bpl = sources_hnu_over_k(inu) / dt_sp
+           if(xx_bpl.le.explargest) then
+              bpl = sources_bplanck_pref(inu) / (exp(xx_bpl) - 1.d0) + 1.d-290
+              aligned_jnu_opuv(1) = aligned_jnu_opuv(1) + 0.5d0*orth_alpabs_eff*bpl
+              aligned_jnu_opuv(2) = aligned_jnu_opuv(2) + 0.5d0*para_alpabs_eff*bpl
+           endif
+        endif
      enddo
-     !
-     ! Calculate the real "source term" S_nu = j_nu / alpha_nu
-     !
-     aligned_snu_opuv(:)   = aligned_jnu_opuv(:)/(aligned_alpha_opuv(:)+1d-40)
-     !
-     ! Compute the exp(-tau) and 1-exp(-tau), where for the latter we take
-     ! special care of tau << 1.
-     !
-     xp(:)                 = aligned_alpha_opuv(:)*ds
-     exptau_opuv(:)        = exp(-xp(:))
-     exptau1_opuv(:)       = 1.d0-exptau_opuv(:)
-     if(xp(1).lt.1d-5) exptau1_opuv(1) = xp(1)
-     if(xp(2).lt.1d-5) exptau1_opuv(2) = xp(2)
-     if(xp(3).lt.1d-5) exptau1_opuv(3) = xp(3)
-     if(xp(4).lt.1d-5) exptau1_opuv(4) = xp(4)
-     !
-     ! Now the first order integration of the RT equation
-     !
-     aligned_opuv(:)       = exptau_opuv(:)*aligned_opuv(:) +     &
-                             exptau1_opuv(:)*aligned_snu_opuv(:)
-     !
-     ! Recompute the IQUV
-     !
+     aligned_snu_opuv(:) = aligned_jnu_opuv(:)/(aligned_alpha_opuv(:)+1d-40)
+     xp(:)               = aligned_alpha_opuv(:)*ds
+     do k_op=1,4
+        if(xp(k_op).gt.1d-5) then
+           if(xp(k_op).gt.700.d0) then
+              exptau_opuv(k_op)  = 0.d0
+              exptau1_opuv(k_op) = 1.d0
+           else
+              exptau_opuv(k_op)  = exp(-xp(k_op))
+              exptau1_opuv(k_op) = 1.d0 - exptau_opuv(k_op)
+           endif
+        else
+           exptau1_opuv(k_op) = xp(k_op)
+           exptau_opuv(k_op)  = 1.d0 - xp(k_op)*(1.d0 - xp(k_op)*(0.5d0 - xp(k_op)*0.16666666666666666d0))
+        endif
+     enddo
+     aligned_opuv(:) = exptau_opuv(:)*aligned_opuv(:) + exptau1_opuv(:)*aligned_snu_opuv(:)
      aligned_iquv(1) = aligned_opuv(1) + aligned_opuv(2)
      aligned_iquv(2) = aligned_opuv(1) - aligned_opuv(2)
      aligned_iquv(3) = aligned_opuv(3)
      aligned_iquv(4) = aligned_opuv(4)
-     !
-     ! Now rotate the Stokes vector back to the original svec
-     !
      int_iquv(inu,1) =  aligned_iquv(1)
      int_iquv(inu,2) =  aligned_iquv(2)*cos2a - aligned_iquv(3)*sin2a
      int_iquv(inu,3) =  aligned_iquv(2)*sin2a + aligned_iquv(3)*cos2a
@@ -7923,6 +10962,196 @@ subroutine pol_integrate_rt_aligned(int_iquv,dir,svec,aligndir,aligneff,inu0,inu
   enddo
   !
 end subroutine pol_integrate_rt_aligned
+
+
+!-----------------------------------------------------------------------
+!      FAST LOCK-FREE SCIENTIFIC FORMATTERS FOR ASCII IMAGE OUTPUT
+!-----------------------------------------------------------------------
+subroutine camera_init_pow10()
+  implicit none
+  integer :: i
+  if(cam_pow10_init) return
+  do i=-105,105
+     cam_pow10_tab(i) = 10.d0**i
+  enddo
+  cam_pow10_init = .true.
+end subroutine camera_init_pow10
+
+
+pure subroutine camera_fmt_e21_14(val, s, ok)
+  implicit none
+  double precision, intent(in) :: val
+  character(len=21), intent(out) :: s
+  logical, intent(out) :: ok
+  double precision :: av, m
+  integer :: e, ae, r
+  integer(kind=8) :: q, q1
+  ok = .true.
+  if(val.eq.0.d0) then
+     s = ' 0.00000000000000E+00'
+     return
+  endif
+  if(val.lt.0.d0) then
+     s(1:1) = '-'
+     av = -val
+  else
+     s(1:1) = ' '
+     av = val
+  endif
+  if(.not.(av.ge.1.d-98 .and. av.le.1.d98)) then
+     ok = .false.
+     return
+  endif
+  e = floor(log10(av)) + 1
+  if(e.lt.-99 .or. e.gt.99) then
+     ok = .false.
+     return
+  endif
+  if(e.ge.0) then
+     m = av / cam_pow10_tab(e)
+  else
+     m = av * cam_pow10_tab(-e)
+  endif
+  if(m.ge.1.d0) then
+     m = m * 0.1d0
+     e = e + 1
+  elseif(m.lt.0.1d0) then
+     m = m * 10.d0
+     e = e - 1
+  endif
+  q = nint(m * 1.d14, kind=8)
+  if(q.ge.100000000000000_8) then
+     q = 10000000000000_8
+     e = e + 1
+  endif
+  if(e.lt.-99 .or. e.gt.99) then
+     ok = .false.
+     return
+  endif
+  s(2:3) = '0.'
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(16:17) = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(14:15) = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(12:13) = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(10:11) = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(8:9)   = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(6:7)   = cam_dig2(r); q = q1
+  s(4:5) = cam_dig2(int(q))
+  s(18:18) = 'E'
+  if(e.ge.0) then
+     s(19:19) = '+'
+     ae = e
+  else
+     s(19:19) = '-'
+     ae = -e
+  endif
+  s(20:21) = cam_dig2(ae)
+end subroutine camera_fmt_e21_14
+
+
+pure subroutine camera_fmt_e13_6(val, s, ok)
+  implicit none
+  double precision, intent(in) :: val
+  character(len=13), intent(out) :: s
+  logical, intent(out) :: ok
+  double precision :: av, m
+  integer :: e, ae, r
+  integer(kind=8) :: q, q1
+  ok = .true.
+  if(val.eq.0.d0) then
+     s = ' 0.000000E+00'
+     return
+  endif
+  if(val.lt.0.d0) then
+     s(1:1) = '-'
+     av = -val
+  else
+     s(1:1) = ' '
+     av = val
+  endif
+  if(.not.(av.ge.1.d-98 .and. av.le.1.d98)) then
+     ok = .false.
+     return
+  endif
+  e = floor(log10(av)) + 1
+  if(e.lt.-99 .or. e.gt.99) then
+     ok = .false.
+     return
+  endif
+  if(e.ge.0) then
+     m = av / cam_pow10_tab(e)
+  else
+     m = av * cam_pow10_tab(-e)
+  endif
+  if(m.ge.1.d0) then
+     m = m * 0.1d0
+     e = e + 1
+  elseif(m.lt.0.1d0) then
+     m = m * 10.d0
+     e = e - 1
+  endif
+  q = nint(m * 1.d6, kind=8)
+  if(q.ge.1000000_8) then
+     q = 100000_8
+     e = e + 1
+  endif
+  if(e.lt.-99 .or. e.gt.99) then
+     ok = .false.
+     return
+  endif
+  s(2:3) = '0.'
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(8:9) = cam_dig2(r); q = q1
+  q1 = q / 100_8; r = int(q - q1 * 100_8); s(6:7) = cam_dig2(r); q = q1
+  s(4:5) = cam_dig2(int(q))
+  s(10:10) = 'E'
+  if(e.ge.0) then
+     s(11:11) = '+'
+     ae = e
+  else
+     s(11:11) = '-'
+     ae = -e
+  endif
+  s(12:13) = cam_dig2(ae)
+end subroutine camera_fmt_e13_6
+
+
+subroutine camera_write_tausurface_3d()
+  implicit none
+  character(len=43), allocatable :: tbuf(:,:)
+  integer :: iinu, imy
+  integer(c_int) :: nxc
+  logical :: par_fmt
+  !
+  open(unit=1,file='tausurface_3d.out',status='replace')
+  write(1,*) 1  ! Format number
+  write(1,*) camera_image_nx,camera_image_ny
+  write(1,*) camera_nrfreq
+  write(1,'(E21.14)') (1d4*cc/camera_frequencies(iinu),iinu=1,camera_nrfreq)
+  write(1,*) ' '
+  close(1)
+  !
+  open(unit=1,file='tausurface_3d.out',status='old',position='append', &
+       access='stream',form='unformatted')
+  allocate(tbuf(1:camera_image_nx,1:camera_image_ny))
+  nxc     = int(camera_image_nx, c_int)
+  par_fmt = (camera_image_nx * camera_image_ny .ge. 4096)
+  !$OMP PARALLEL IF(par_fmt) DEFAULT(SHARED) PRIVATE(iinu,imy)
+  do iinu=1,camera_nrfreq
+     !$OMP DO SCHEDULE(STATIC)
+     do imy=1,camera_image_ny
+        call radmc_fmt_e13_6_t3d_row(nxc, &
+             camera_tausurface_x(1,imy,iinu), &
+             camera_tausurface_y(1,imy,iinu), &
+             camera_tausurface_z(1,imy,iinu), tbuf(1,imy))
+     enddo
+     !$OMP END DO
+     !$OMP SINGLE
+     write(1) tbuf
+     !$OMP END SINGLE
+  enddo
+  !$OMP END PARALLEL
+  deallocate(tbuf)
+  close(1)
+end subroutine camera_write_tausurface_3d
 
 
 
