@@ -7893,3 +7893,534 @@ int radmc_cam_trace4_2nd_cart_amr_avx2(
 }
 
 
+/* ============================================================================
+ * Step 4: Fused C/AVX2 full-ray multi-wavelength 2D regular spherical drivers
+ *   1. radmc_cam_ray_1st_mlam_spher2d_avx2 (accelerates sed & mlam_img)
+ *   2. radmc_cam_ray_2nd_mlam_spher2d_avx2 (accelerates sph_sed_2nd & sph_mlam_2nd)
+ *
+ * Return codes:
+ *   0 : hit safety step cap while still inside grid (Fortran continues)
+ *   2 : exited outer radial boundary (arrived)
+ *   3 : entered central cavity / polar cone vacuum (Fortran jumps vacuum & re-enters)
+ *   5 : early-aborted on subpixel celldxmin threshold
+ *   6 : arrived at ray_dsend
+ * ============================================================================ */
+
+static inline int step1_spher2d_geom(
+    double rx, double ry, double rz,
+    double rdx, double rdy, double rdz,
+    double dxy2, double dz2,
+    int ix, int iy,
+    const double * __restrict rsq,
+    const double * __restrict th,
+    const int * __restrict topq,
+    int has_maxda, double maxda_val, double dsend,
+    double *cross_ds_out, int *is_eq_out, int *hit_end_out)
+{
+    const double xy2   = rx * rx + ry * ry;
+    const double z2    = rz * rz;
+    const double r02   = xy2 + z2;
+    const double xydot = rx * rdx + ry * rdy;
+    const double zdz   = rz * rdz;
+    const double x0dot = xydot + zdz;
+    const double base  = x0dot * x0dot - r02;
+
+    double cross_ds;
+    int icr;
+    const double det_in = base + rsq[ix - 1];
+    if (x0dot < 0.0 && det_in > 0.0) {
+        cross_ds = -x0dot - sqrt(det_in);
+        if (cross_ds < 0.0) cross_ds = 0.0;
+        icr = 1;
+    } else {
+        const double det_out = base + rsq[ix];
+        cross_ds = (det_out > 0.0) ? (-x0dot + sqrt(det_out)) : (-x0dot);
+        if (cross_ds < 0.0) cross_ds = 0.0;
+        icr = 2;
+    }
+
+    const double *thp = th + (size_t)(iy - 1) * 4;
+    const double st2_1 = thp[0], ct2_1 = thp[1], st2_2 = thp[2], ct2_2 = thp[3];
+    const int tq = topq[iy - 1];
+
+    if (ct2_2 == 0.0 && rdz != 0.0) {
+        const double ds_eq = -rz / rdz;
+        if (ds_eq > 0.0 && ds_eq < cross_ds) {
+            cross_ds = ds_eq;
+            icr = (rz < 0.0) ? 3 : 4;
+        }
+    }
+
+    if (st2_1 > 0.0) {
+        const double pa  = ct2_1 * dxy2  - st2_1 * dz2;
+        const double hb  = ct2_1 * xydot - st2_1 * zdz;
+        const double pc  = ct2_1 * xy2   - st2_1 * z2;
+        const double det = hb * hb - pa * pc;
+        if (det > 0.0) {
+            if (hb < 0.0 && pc > 0.0) {
+                if (cross_ds >= 1.0e50 || (cross_ds * hb + pc) < 0.0 ||
+                    ((pa * cross_ds + 2.0 * hb) * cross_ds + pc) <= 0.0) {
+                    const double ds1 = pc / (sqrt(det) - hb);
+                    if (ds1 < cross_ds) { cross_ds = ds1; icr = tq ? 3 : 4; }
+                }
+            } else if (hb >= 0.0 && pa < 0.0) {
+                if (cross_ds >= 1.0e50 || (-pa * cross_ds - hb) > 0.0 &&
+                    ((pa * cross_ds + 2.0 * hb) * cross_ds + pc) <= 0.0) {
+                    const double ds1 = -(hb + sqrt(det)) / pa;
+                    if (ds1 < cross_ds) { cross_ds = ds1; icr = tq ? 3 : 4; }
+                }
+            }
+        }
+    }
+
+    if (ct2_2 != 0.0) {
+        const double pa  = ct2_2 * dxy2  - st2_2 * dz2;
+        const double hb  = ct2_2 * xydot - st2_2 * zdz;
+        const double pc  = ct2_2 * xy2   - st2_2 * z2;
+        const double det = hb * hb - pa * pc;
+        if (det > 0.0) {
+            if (hb > 0.0 && pc < 0.0) {
+                if (cross_ds >= 1.0e50 || (-pc - cross_ds * hb) < 0.0 ||
+                    ((pa * cross_ds + 2.0 * hb) * cross_ds + pc) >= 0.0) {
+                    const double ds2 = -pc / (hb + sqrt(det));
+                    if (ds2 < cross_ds) { cross_ds = ds2; icr = tq ? 4 : 3; }
+                }
+            } else if (hb <= 0.0 && pa > 0.0) {
+                if (cross_ds >= 1.0e50 || (pa * cross_ds + hb) > 0.0 &&
+                    ((pa * cross_ds + 2.0 * hb) * cross_ds + pc) >= 0.0) {
+                    const double ds2 = (sqrt(det) - hb) / pa;
+                    if (ds2 < cross_ds) { cross_ds = ds2; icr = tq ? 4 : 3; }
+                }
+            }
+        }
+    }
+
+    if (has_maxda) {
+        double cross2 = r02 - x0dot * x0dot;
+        if (cross2 < 0.0) cross2 = 0.0;
+        const double mr02 = maxda_val * r02;
+        const double cds2 = cross2 * cross_ds * cross_ds;
+        if (cds2 > mr02 * mr02) {
+            const double r0  = sqrt(r02);
+            const double rhs = maxda_val * r0 * (r0 + cross_ds);
+            if (cds2 > rhs * rhs) {
+                cross_ds = rhs / sqrt(cross2);
+                icr = 0;
+            }
+        }
+    }
+
+    int hit_end = 0;
+    if (__builtin_expect(cross_ds > dsend, 0)) {
+        cross_ds = dsend;
+        icr = 0;
+        hit_end = 1;
+    }
+
+    *cross_ds_out = cross_ds;
+    *is_eq_out    = (ct2_2 == 0.0) && (icr == (tq ? 4 : 3));
+    *hit_end_out  = hit_end;
+    return icr;
+}
+
+int radmc_cam_ray_1st_mlam_spher2d_avx2(
+    int nx, int ny, int nf, int mirror_eq, int do_celldxmin,
+    double refine_thresh, double refine_crit, double rin2, double cav_dx,
+    const double * __restrict rsq,
+    const double * __restrict th,
+    const int * __restrict topq,
+    const double * __restrict sph_rc,
+    const double * __restrict sph_dumr,
+    const double * __restrict sph_tht,
+    const double * __restrict sph_thp,
+    const double * __restrict alp,
+    const double * __restrict alpmax,
+    const double * __restrict src,
+    double * __restrict rx_p, double * __restrict ry_p, double * __restrict rz_p,
+    double rdx, double rdy, double * __restrict rdz_p,
+    double dxy2, double dz2,
+    double * __restrict dsend_p,
+    double * __restrict celldxmin_p,
+    int * __restrict ix_p, int * __restrict iy_p, int * __restrict icell_p,
+    double * __restrict intens)
+{
+    const double margin_small = 5.0e-12;
+    double rx = *rx_p, ry = *ry_p, rz = *rz_p, rdz = *rdz_p;
+    double dsend = *dsend_p, cdx = *celldxmin_p;
+    int ix = *ix_p, iy = *iy_p, ic = *icell_p;
+    const double az = fabs(rdz), onemaz = 1.0 - az;
+
+    for (int step = 0; step < 100000; ++step) {
+        double cross_ds;
+        int is_eq, hit_end;
+        const int icr = step1_spher2d_geom(
+            rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, ix, iy, rsq, th, topq,
+            0, 0.0, dsend, &cross_ds, &is_eq, &hit_end);
+
+        double nx_v = rx + cross_ds * rdx;
+        double ny_v = ry + cross_ds * rdy;
+        double nz_v = rz + cross_ds * rdz;
+        dsend -= cross_ds;
+
+        const int tq = topq[iy - 1];
+        if (icr != 0) {
+            if (tq) { if (nz_v < 0.0) nz_v = 0.0; }
+            else    { if (nz_v > 0.0) nz_v = 0.0; }
+            if (is_eq) {
+                nz_v = 0.0;
+                if (mirror_eq) rdz = fabs(rdz);
+            }
+        }
+
+        int ix_n = ix, iy_n = iy, ic_n = ic, status = 0;
+        if (hit_end) {
+            status = 6;
+        } else if (icr == 1) {
+            if (ix > 1) { ix_n = ix - 1; ic_n = ic - 1; }
+            else {
+                const double d = 1.0 - margin_small;
+                nx_v *= d; ny_v *= d; nz_v *= d;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        } else if (icr == 2) {
+            if (ix < nx) { ix_n = ix + 1; ic_n = ic + 1; }
+            else {
+                const double d = 1.0 + margin_small;
+                nx_v *= d; ny_v *= d; nz_v *= d;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 2;
+            }
+        } else if (icr == 3) {
+            if (iy > 1) { iy_n = iy - 1; ic_n = ic - nx; }
+            else {
+                const double rc = sqrt(nx_v * nx_v + ny_v * ny_v);
+                const double d  = margin_small * nz_v / rc;
+                nx_v -= nx_v * d; ny_v -= ny_v * d; nz_v += margin_small * rc;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        } else if (icr == 4) {
+            if (is_eq && mirror_eq) { /* stay in same cell */ }
+            else if (iy < ny) { iy_n = iy + 1; ic_n = ic + nx; }
+            else {
+                const double rc = sqrt(nx_v * nx_v + ny_v * ny_v);
+                const double d  = margin_small * nz_v / rc;
+                nx_v += nx_v * d; ny_v += ny_v * d; nz_v -= margin_small * rc;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        }
+
+        if (do_celldxmin) {
+            if (ic_n > 0) {
+                const double r_c  = sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v);
+                const double proj = fabs(rdx * nx_v + rdy * ny_v + rdz * nz_v) / r_c;
+                const double dumt = sph_rc[ix_n - 1] * sph_tht[iy_n - 1];
+                const double dump = sph_rc[ix_n - 1] * sph_thp[iy_n - 1];
+                const double mix  = (az * dumt + onemaz * dump) * proj;
+                double dmin = (dumt < dump) ? dumt : dump;
+                if (mix < dmin) dmin = mix;
+                if (sph_dumr[ix_n - 1] > dmin) dmin = sph_dumr[ix_n - 1];
+                if (dmin < cdx) cdx = dmin;
+            } else {
+                const double dotp = rdx * nx_v + rdy * ny_v + rdz * nz_v;
+                const double bx = nx_v - dotp * rdx, by = ny_v - dotp * rdy, bz = nz_v - dotp * rdz;
+                if (bx * bx + by * by + bz * bz <= rin2 && cav_dx < cdx) cdx = cav_dx;
+            }
+            if (refine_thresh > 0.0 && refine_thresh > cdx * refine_crit) {
+                *rx_p = nx_v; *ry_p = ny_v; *rz_p = nz_v; *rdz_p = rdz;
+                *dsend_p = dsend; *celldxmin_p = cdx;
+                *ix_p = ix_n; *iy_p = iy_n; *icell_p = ic_n;
+                return 5;
+            }
+        }
+
+        const double xp_max = alpmax[ic - 1] * cross_ds;
+        if (xp_max > 0.0) {
+            const size_t off = (size_t)(ic - 1) * (size_t)nf;
+            rt1st_cached_core_avx2(nf, cross_ds, xp_max, alp + off, src + off, intens);
+        }
+
+        rx = nx_v; ry = ny_v; rz = nz_v;
+        ix = ix_n; iy = iy_n; ic = ic_n;
+        if (status != 0) {
+            *rx_p = rx; *ry_p = ry; *rz_p = rz; *rdz_p = rdz;
+            *dsend_p = dsend; *celldxmin_p = cdx;
+            *ix_p = ix; *iy_p = iy; *icell_p = ic;
+            return status;
+        }
+    }
+
+    *rx_p = rx; *ry_p = ry; *rz_p = rz; *rdz_p = rdz;
+    *dsend_p = dsend; *celldxmin_p = cdx;
+    *ix_p = ix; *iy_p = iy; *icell_p = ic;
+    return 0;
+}
+
+
+int radmc_cam_ray_2nd_mlam_spher2d_avx2(
+    int nx, int ny, int nf, int mirror_eq, int interp_jnu, int do_celldxmin,
+    int no_jnu_when_alp0,
+    double maxda_val, double refine_thresh, double refine_crit, double rin2, double cav_dx,
+    const double * __restrict rsq,
+    const double * __restrict th,
+    const int * __restrict topq,
+    const double * __restrict xi_x,
+    const double * __restrict invdxi_x,
+    const double * __restrict xi_y,
+    const double * __restrict invdxi_y,
+    const double * __restrict sph_rc,
+    const double * __restrict sph_dumr,
+    const double * __restrict sph_tht,
+    const double * __restrict sph_thp,
+    const double * __restrict vanu,
+    const double * __restrict vsnu,
+    const double * __restrict vanumax,
+    double * __restrict rx_p, double * __restrict ry_p, double * __restrict rz_p,
+    double rdx, double rdy, double * __restrict rdz_p,
+    double dxy2, double dz2,
+    double * __restrict dsend_p,
+    double * __restrict celldxmin_p,
+    double * __restrict anu_prev_io, double * __restrict snu_prev_io, double * __restrict jnu_prev_io,
+    double * __restrict amax_prev_p,
+    int * __restrict ix_p, int * __restrict iy_p, int * __restrict icell_p,
+    double * __restrict intens)
+{
+    const double margin_small = 5.0e-12;
+    const double pihalf       = 1.57079632679489661923132169163975144;
+    const int has_maxda       = (maxda_val > 0.0);
+    const int nnx             = nx + 1;
+
+    double rx = *rx_p, ry = *ry_p, rz = *rz_p, rdz = *rdz_p;
+    double dsend = *dsend_p, cdx = *celldxmin_p;
+    double amax_p = *amax_prev_p;
+    int ix = *ix_p, iy = *iy_p, ic = *icell_p;
+    const double az = fabs(rdz), onemaz = 1.0 - az;
+
+    /* 32-byte aligned L1-hot stack ping-pong buffers (heap fallback only if nf > 128) */
+    double a_stk[2][128] __attribute__((aligned(32)));
+    double s_stk[2][128] __attribute__((aligned(32)));
+    double j_stk[2][128] __attribute__((aligned(32)));
+    double *a_heap = NULL;
+    double *ap, *ac, *sp, *sc, *jp, *jc;
+    if (nf <= 128) {
+        ap = a_stk[0]; ac = a_stk[1];
+        sp = s_stk[0]; sc = s_stk[1];
+        jp = j_stk[0]; jc = j_stk[1];
+    } else {
+        a_heap = (double *)malloc((size_t)nf * 6 * sizeof(double));
+        if (!a_heap) return 0;
+        ap = a_heap + (size_t)nf * 0; ac = a_heap + (size_t)nf * 1;
+        sp = a_heap + (size_t)nf * 2; sc = a_heap + (size_t)nf * 3;
+        jp = a_heap + (size_t)nf * 4; jc = a_heap + (size_t)nf * 5;
+    }
+    for (int k = 0; k < nf; ++k) { ap[k] = anu_prev_io[k]; sp[k] = snu_prev_io[k]; }
+    if (interp_jnu) {
+        for (int k = 0; k < nf; ++k) jp[k] = jnu_prev_io[k];
+    }
+
+    int ret_status = 0;
+    for (int step = 0; step < 100000; ++step) {
+        double cross_ds;
+        int is_eq, hit_end;
+        const int icr = step1_spher2d_geom(
+            rx, ry, rz, rdx, rdy, rdz, dxy2, dz2, ix, iy, rsq, th, topq,
+            has_maxda, maxda_val, dsend, &cross_ds, &is_eq, &hit_end);
+
+        double nx_v = rx + cross_ds * rdx;
+        double ny_v = ry + cross_ds * rdy;
+        double nz_v = rz + cross_ds * rdz;
+        dsend -= cross_ds;
+
+        const int tq = topq[iy - 1];
+        if (icr != 0) {
+            if (tq) { if (nz_v < 0.0) nz_v = 0.0; }
+            else    { if (nz_v > 0.0) nz_v = 0.0; }
+            if (is_eq) {
+                nz_v = 0.0;
+                if (mirror_eq) rdz = fabs(rdz);
+            }
+        }
+
+        const double r_pre = sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v);
+        const double z_pre = nz_v;
+
+        int ix_n = ix, iy_n = iy, ic_n = ic, status = 0;
+        int nudged = 0;
+        if (hit_end) {
+            status = 6;
+        } else if (icr == 0) {
+            /* hitmaxphi: stay in current cell */
+        } else if (icr == 1) {
+            if (ix > 1) { ix_n = ix - 1; ic_n = ic - 1; }
+            else {
+                const double d = 1.0 - margin_small;
+                nx_v *= d; ny_v *= d; nz_v *= d; nudged = 1;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        } else if (icr == 2) {
+            if (ix < nx) { ix_n = ix + 1; ic_n = ic + 1; }
+            else {
+                const double d = 1.0 + margin_small;
+                nx_v *= d; ny_v *= d; nz_v *= d; nudged = 1;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 2;
+            }
+        } else if (icr == 3) {
+            if (iy > 1) { iy_n = iy - 1; ic_n = ic - nx; }
+            else {
+                const double rc = sqrt(nx_v * nx_v + ny_v * ny_v);
+                const double d  = margin_small * nz_v / rc;
+                nx_v -= nx_v * d; ny_v -= ny_v * d; nz_v += margin_small * rc; nudged = 1;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        } else { /* icr == 4 */
+            if (is_eq && mirror_eq) { /* stay */ }
+            else if (iy < ny) { iy_n = iy + 1; ic_n = ic + nx; }
+            else {
+                const double rc = sqrt(nx_v * nx_v + ny_v * ny_v);
+                const double d  = margin_small * nz_v / rc;
+                nx_v += nx_v * d; ny_v += ny_v * d; nz_v -= margin_small * rc; nudged = 1;
+                ix_n = -1; iy_n = -1; ic_n = 0; status = 3;
+            }
+        }
+
+        if (do_celldxmin) {
+            if (ic_n > 0) {
+                const double r_c  = nudged ? sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v) : r_pre;
+                const double proj = fabs(rdx * nx_v + rdy * ny_v + rdz * nz_v) / r_c;
+                const double dumt = sph_rc[ix_n - 1] * sph_tht[iy_n - 1];
+                const double dump = sph_rc[ix_n - 1] * sph_thp[iy_n - 1];
+                const double mix  = (az * dumt + onemaz * dump) * proj;
+                double dmin = (dumt < dump) ? dumt : dump;
+                if (mix < dmin) dmin = mix;
+                if (sph_dumr[ix_n - 1] > dmin) dmin = sph_dumr[ix_n - 1];
+                if (dmin < cdx) cdx = dmin;
+            } else {
+                const double dotp = rdx * nx_v + rdy * ny_v + rdz * nz_v;
+                const double bx = nx_v - dotp * rdx, by = ny_v - dotp * rdy, bz = nz_v - dotp * rdz;
+                if (bx * bx + by * by + bz * bz <= rin2 && cav_dx < cdx) cdx = cav_dx;
+            }
+            if (refine_thresh > 0.0 && refine_thresh > cdx * refine_crit) {
+                rx = nx_v; ry = ny_v; rz = nz_v; ix = ix_n; iy = iy_n; ic = ic_n;
+                ret_status = 5;
+                break;
+            }
+        }
+
+        /* 2nd-order vertex interpolation + multi-wavelength RT on CURRENT cell (ix, iy) */
+        const double half_ds = 0.5 * cross_ds;
+        if (__builtin_expect(icr != 0, 1)) {
+            int iv1, iv2;
+            if (icr <= 2) {
+                iv1 = (ix + (icr - 1) - 1) + (iy - 1) * nnx;
+                iv2 = iv1 + nnx;
+            } else {
+                iv1 = (ix - 1) + (iy - 1 + (icr - 3)) * nnx;
+                iv2 = iv1 + 1;
+            }
+            const double am1 = vanumax[iv1], am2 = vanumax[iv2];
+            if (no_jnu_when_alp0 && amax_p == 0.0 && am1 == 0.0 && am2 == 0.0) {
+                /* Both endpoints identically zero: ap/sp/jp already zero, intens unchanged */
+            } else {
+                double w2;
+                if (icr <= 2) {
+                    double th_v;
+                    if (z_pre == 0.0) th_v = pihalf;
+                    else {
+                        double ct = z_pre / (r_pre + 1.0e-199);
+                        if (ct > 1.0) ct = 1.0; else if (ct < -1.0) ct = -1.0;
+                        th_v = acos(ct);
+                    }
+                    w2 = (th_v - xi_y[iy - 1]) * invdxi_y[iy - 1];
+                } else {
+                    w2 = (r_pre - xi_x[ix - 1]) * invdxi_x[ix - 1];
+                }
+                const double w1 = 1.0 - w2;
+                const double amax_c = fabs(w1) * am1 + fabs(w2) * am2;
+                const double dtau_max_seg = (amax_p + amax_c) * half_ds;
+                const size_t o1 = (size_t)iv1 * (size_t)nf;
+                const size_t o2 = (size_t)iv2 * (size_t)nf;
+                if (!interp_jnu && dtau_max_seg == 0.0) {
+                    for (int k = 0; k < nf; ++k) {
+                        sc[k] = w1 * vsnu[o1 + k] + w2 * vsnu[o2 + k];
+                        ac[k] = 0.0;
+                    }
+                } else {
+                    rt2nd_fused2v_core_avx2(nf, interp_jnu, half_ds, dtau_max_seg, w1, w2,
+                        vsnu + o1, vsnu + o2, vanu + o1, vanu + o2,
+                        sp, ap, jp, sc, ac, jc, intens);
+                }
+                double *t;
+                t = ap; ap = ac; ac = t;
+                t = sp; sp = sc; sc = t;
+                t = jp; jp = jc; jc = t;
+                amax_p = amax_c;
+            }
+        } else { /* icr == 0: hitmaxphi or dsend interior */
+            const int iv1 = (ix - 1) + (iy - 1) * nnx;
+            const int iv2 = iv1 + nnx;
+            const int iv3 = iv1 + 1;
+            const int iv4 = iv2 + 1;
+            const double am1 = vanumax[iv1], am2 = vanumax[iv2];
+            const double am3 = vanumax[iv3], am4 = vanumax[iv4];
+            if (no_jnu_when_alp0 && amax_p == 0.0 && am1 == 0.0 && am2 == 0.0 && am3 == 0.0 && am4 == 0.0) {
+                /* All 4 corners + prev identically zero */
+            } else {
+                const double ex  = (r_pre - xi_x[ix - 1]) * invdxi_x[ix - 1];
+                const double ex1 = 1.0 - ex;
+                double th_v;
+                if (z_pre == 0.0) th_v = pihalf;
+                else {
+                    double ct = z_pre / (r_pre + 1.0e-199);
+                    if (ct > 1.0) ct = 1.0; else if (ct < -1.0) ct = -1.0;
+                    th_v = acos(ct);
+                }
+                const double ey  = (th_v - xi_y[iy - 1]) * invdxi_y[iy - 1];
+                const double ey1 = 1.0 - ey;
+                const double w1 = ex1 * ey1, w2 = ex1 * ey, w3 = ex * ey1, w4 = ex * ey;
+                const double amax_c = fabs(w1) * am1 + fabs(w2) * am2 + fabs(w3) * am3 + fabs(w4) * am4;
+                const double dtau_max_seg = (amax_p + amax_c) * half_ds;
+                const size_t o1 = (size_t)iv1 * (size_t)nf;
+                const size_t o2 = (size_t)iv2 * (size_t)nf;
+                const size_t o3 = (size_t)iv3 * (size_t)nf;
+                const size_t o4 = (size_t)iv4 * (size_t)nf;
+                if (!interp_jnu && dtau_max_seg == 0.0) {
+                    for (int k = 0; k < nf; ++k) {
+                        sc[k] = w1 * vsnu[o1 + k] + w2 * vsnu[o2 + k] + w3 * vsnu[o3 + k] + w4 * vsnu[o4 + k];
+                        ac[k] = 0.0;
+                    }
+                } else {
+                    radmc_rt2nd_fused4v_avx2(nf, interp_jnu, half_ds, dtau_max_seg, w1, w2, w3, w4,
+                        vsnu + o1, vsnu + o2, vsnu + o3, vsnu + o4,
+                        vanu + o1, vanu + o2, vanu + o3, vanu + o4,
+                        sp, ap, jp, sc, ac, jc, intens);
+                }
+                double *t;
+                t = ap; ap = ac; ac = t;
+                t = sp; sp = sc; sc = t;
+                t = jp; jp = jc; jc = t;
+                amax_p = amax_c;
+            }
+        }
+
+        rx = nx_v; ry = ny_v; rz = nz_v;
+        ix = ix_n; iy = iy_n; ic = ic_n;
+        if (status != 0) {
+            ret_status = status;
+            break;
+        }
+    }
+
+    if (ret_status == 0) {
+        /* Hit 100k step cap while still in-grid: copy curr state back for Fortran continuation */
+        for (int k = 0; k < nf; ++k) { anu_prev_io[k] = ap[k]; snu_prev_io[k] = sp[k]; }
+        if (interp_jnu) {
+            for (int k = 0; k < nf; ++k) jnu_prev_io[k] = jp[k];
+        }
+    }
+    if (a_heap) free(a_heap);
+
+    *rx_p = rx; *ry_p = ry; *rz_p = rz; *rdz_p = rdz;
+    *dsend_p = dsend; *celldxmin_p = cdx; *amax_prev_p = amax_p;
+    *ix_p = ix; *iy_p = iy; *icell_p = ic;
+    return ret_status;
+}
+
+
