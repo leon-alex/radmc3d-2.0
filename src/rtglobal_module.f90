@@ -256,6 +256,8 @@ module rtglobal_module
   ! The alignment direction (a unit vector) and alignment efficiency (between 0 and 1)
   !
   double precision, allocatable :: grainalign_dir(:,:)
+  double precision, allocatable :: grainalign_e1(:,:)
+  double precision, allocatable :: grainalign_e2(:,:)
   double precision, allocatable :: grainalign_eff(:)
   !
   ! The cell volume array
@@ -422,7 +424,9 @@ module rtglobal_module
   !$OMP THREADPRIVATE(ray_cart_dirx,ray_cart_diry,ray_cart_dirz)
   !$OMP THREADPRIVATE(ray_cart_svec,ray_prev_x,ray_prev_y,ray_prev_z)
   !$OMP THREADPRIVATE(ray_dsend,ray_ds,ray_index,ray_indexnext)
-  !$OMP THREADPRIVATE(ray_inu,ray_ns,ray_nsmax)
+  !$OMP THREADPRIVATE(ray_inu,ray_ns)
+  !$OMP THREADPRIVATE(lines_ray_levpop,lines_ray_nrdens,lines_ray_temp)
+  !$OMP THREADPRIVATE(lines_ray_turb,lines_ray_doppler,lines_ray_lorentz_delta)
   !
 contains
 
@@ -830,12 +834,14 @@ subroutine rtglobal_cleanup
   !
   if(allocated(lines_levelpop)) deallocate(lines_levelpop)
   if(allocated(gasvelocity)) deallocate(gasvelocity)
+  !$OMP PARALLEL
   if(allocated(lines_ray_levpop)) deallocate(lines_ray_levpop)
   if(allocated(lines_ray_nrdens)) deallocate(lines_ray_nrdens)
   if(allocated(lines_ray_temp)) deallocate(lines_ray_temp)
   if(allocated(lines_ray_turb)) deallocate(lines_ray_turb)
   if(allocated(lines_ray_doppler)) deallocate(lines_ray_doppler)
   if(allocated(lines_ray_lorentz_delta)) deallocate(lines_ray_lorentz_delta)
+  !$OMP END PARALLEL
   if(allocated(lines_microturb)) deallocate(lines_microturb)
   if(allocated(lines_escprob_lengthscale)) deallocate(lines_escprob_lengthscale)
   if(allocated(gas_chemspec_numberdens)) deallocate(gas_chemspec_numberdens)
@@ -848,6 +854,8 @@ subroutine rtglobal_cleanup
   ! Cleanup polarization by alignment stuff
   !
   if(allocated(grainalign_dir)) deallocate(grainalign_dir)
+  if(allocated(grainalign_e1)) deallocate(grainalign_e1)
+  if(allocated(grainalign_e2)) deallocate(grainalign_e2)
   if(allocated(grainalign_eff)) deallocate(grainalign_eff)
   !
   ! Issue warning
@@ -1189,28 +1197,91 @@ subroutine read_scalarfield(unit,style,precis,nc,nv1,nv2,iv1,iv2, &
      enddo
   elseif(style.eq.3) then
      !
-     ! Binary input: C-compliant unformatted streaming data
+     ! Binary input: C-compliant unformatted streaming data (buffered)
      !
-     call amr_resetcount()
-     call amr_nextcell(index)
-     do while(index.ge.0) 
-        if(precis.eq.4) then
-           read(unit) sdummy 
-           if(index.gt.0) then
-              if(present(scalar0)) scalar0(index) = max(sdummy,fl)
-              if(present(scalar1)) scalar1(iv1,index) = max(sdummy,fl)
-              if(present(scalar2)) scalar2(iv1,iv2,index) = max(sdummy,fl)
+     if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8)) then
+        if(present(scalar0)) then
+           read(unit) scalar0(1:nc)
+           if(present(floor)) then
+              do i=1,nc
+                 if(scalar0(i).lt.fl) scalar0(i) = fl
+              enddo
            endif
         else
-           read(unit) dummy 
-           if(index.gt.0) then
-              if(present(scalar0)) scalar0(index) = max(dummy,fl)
-              if(present(scalar1)) scalar1(iv1,index) = max(dummy,fl)
-              if(present(scalar2)) scalar2(iv1,iv2,index) = max(dummy,fl)
-           endif
+           block
+              integer, parameter :: IOBUF = 65536
+              double precision :: dbuf(IOBUF)
+              integer :: nrem, nchk, pos
+              pos = 0
+              nrem = nc
+              do while(nrem.gt.0)
+                 nchk = min(IOBUF, nrem)
+                 read(unit) dbuf(1:nchk)
+                 if(present(scalar1)) then
+                    if(present(floor)) then
+                       do i=1,nchk
+                          scalar1(iv1,pos+i) = max(dbuf(i),fl)
+                       enddo
+                    else
+                       do i=1,nchk
+                          scalar1(iv1,pos+i) = dbuf(i)
+                       enddo
+                    endif
+                 elseif(present(scalar2)) then
+                    if(present(floor)) then
+                       do i=1,nchk
+                          scalar2(iv1,iv2,pos+i) = max(dbuf(i),fl)
+                       enddo
+                    else
+                       do i=1,nchk
+                          scalar2(iv1,iv2,pos+i) = dbuf(i)
+                       enddo
+                    endif
+                 endif
+                 pos = pos + nchk
+                 nrem = nrem - nchk
+              enddo
+           end block
         endif
-        call amr_nextcell(index)
-     enddo
+     else
+        block
+           integer, parameter :: IOBUF = 65536
+           double precision :: dbuf(IOBUF)
+           real*4 :: sbuf(IOBUF)
+           integer :: nrem, nchk, kbuf
+           call amr_resetcount()
+           call amr_nextcell(index)
+           nrem = nrcellsinp
+           do while((index.ge.0).and.(nrem.gt.0))
+              nchk = min(IOBUF, nrem)
+              if(precis.eq.4) then
+                 read(unit) sbuf(1:nchk)
+                 do kbuf=1,nchk
+                    if(index.lt.0) exit
+                    if(index.gt.0) then
+                       dummy = dble(sbuf(kbuf))
+                       if(present(scalar0)) scalar0(index) = max(dummy,fl)
+                       if(present(scalar1)) scalar1(iv1,index) = max(dummy,fl)
+                       if(present(scalar2)) scalar2(iv1,iv2,index) = max(dummy,fl)
+                    endif
+                    call amr_nextcell(index)
+                 enddo
+              else
+                 read(unit) dbuf(1:nchk)
+                 do kbuf=1,nchk
+                    if(index.lt.0) exit
+                    if(index.gt.0) then
+                       if(present(scalar0)) scalar0(index) = max(dbuf(kbuf),fl)
+                       if(present(scalar1)) scalar1(iv1,index) = max(dbuf(kbuf),fl)
+                       if(present(scalar2)) scalar2(iv1,iv2,index) = max(dbuf(kbuf),fl)
+                    endif
+                    call amr_nextcell(index)
+                 enddo
+              endif
+              nrem = nrem - nchk
+           enddo
+        end block
+     endif
   else
      write(stdo,*) 'INTERNAL ERROR: Input style ',style,' not known.'
      stop
@@ -1358,26 +1429,72 @@ subroutine read_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1,floor, &
      endif
   elseif(style.eq.3) then
      !
-     ! Binary input: C-compliant unformatted streaming data
+     ! Binary input: C-compliant unformatted streaming data (buffered)
      !
-     call amr_resetcount()
-     call amr_nextcell(index)
-     do while(index.ge.0) 
-        if(precis.eq.4) then
-           read(unit) thesdata(1:nv)
-           thedata(1:nv) = thesdata(1:nv)
-        else
-           read(unit) thedata(1:nv)
+     if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8).and. &
+          present(vector0).and.(nv.eq.nv0)) then
+        read(unit) vector0(1:nv,1:nc)
+        if(present(floor)) then
+           do index=1,nc
+              do i=1,nv
+                 if(vector0(i,index).lt.fl) vector0(i,index) = fl
+              enddo
+           enddo
         endif
-        do i=1,nv
-           thedata(i) = max(fl,thedata(i))
-        enddo
-        if(index.gt.0) then
-           if(present(vector0)) vector0(1:nv,index) = thedata(1:nv)
-           if(present(vector1)) vector1(1:nv,iv1,index) = thedata(1:nv)
-        endif
-        call amr_nextcell(index)
-     enddo
+     else
+        block
+           integer :: nchunk, nrem, nchk, kbuf
+           double precision, allocatable :: dbuf(:,:)
+           real*4, allocatable :: sbuf(:,:)
+           nchunk = max(1, 65536 / max(1, nv))
+           if(precis.eq.4) then
+              allocate(sbuf(1:nv,1:nchunk))
+           else
+              allocate(dbuf(1:nv,1:nchunk))
+           endif
+           call amr_resetcount()
+           call amr_nextcell(index)
+           nrem = nrcellsinp
+           do while((index.ge.0).and.(nrem.gt.0))
+              nchk = min(nchunk, nrem)
+              if(precis.eq.4) then
+                 read(unit) sbuf(1:nv,1:nchk)
+                 do kbuf=1,nchk
+                    if(index.lt.0) exit
+                    if(index.gt.0) then
+                       do i=1,nv
+                          thedata(i) = max(fl, dble(sbuf(i,kbuf)))
+                       enddo
+                       if(present(vector0)) vector0(1:nv,index) = thedata(1:nv)
+                       if(present(vector1)) vector1(1:nv,iv1,index) = thedata(1:nv)
+                    endif
+                    call amr_nextcell(index)
+                 enddo
+              else
+                 read(unit) dbuf(1:nv,1:nchk)
+                 do kbuf=1,nchk
+                    if(index.lt.0) exit
+                    if(index.gt.0) then
+                       if(present(floor)) then
+                          do i=1,nv
+                             thedata(i) = max(fl, dbuf(i,kbuf))
+                          enddo
+                          if(present(vector0)) vector0(1:nv,index) = thedata(1:nv)
+                          if(present(vector1)) vector1(1:nv,iv1,index) = thedata(1:nv)
+                       else
+                          if(present(vector0)) vector0(1:nv,index) = dbuf(1:nv,kbuf)
+                          if(present(vector1)) vector1(1:nv,iv1,index) = dbuf(1:nv,kbuf)
+                       endif
+                    endif
+                    call amr_nextcell(index)
+                 enddo
+              endif
+              nrem = nrem - nchk
+           enddo
+           if(allocated(dbuf)) deallocate(dbuf)
+           if(allocated(sbuf)) deallocate(sbuf)
+        end block
+     endif
   else
      write(stdo,*) 'INTERNAL ERROR: Input style ',style,' not known.'
      stop
@@ -1470,26 +1587,53 @@ subroutine write_scalarfield(unit,style,precis,nc,nv1,nv2,iv1,iv2,reclen, &
      enddo
   elseif(style.eq.3) then
      !
-     ! Binary output: C-compliant unformatted streaming data
+     ! Binary output: C-compliant unformatted streaming data (buffered)
      !
-     call amr_resetcount()
-     call amr_nextcell(index)
-     do while(index.ge.0) 
-        if(index.gt.0) then
-           if(present(scalar0)) dummy = scalar0(index)
-           if(present(scalar1)) dummy = scalar1(iv1,index)
-           if(present(scalar2)) dummy = scalar2(iv1,iv2,index)
-        else
-           dummy = 0.d0
-        endif
-        if(precis.eq.4) then
-           sdummy = dummy
-           write(unit) sdummy
-        else
-           write(unit) dummy
-        endif
-        call amr_nextcell(index)
-     enddo
+     if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8).and. &
+          present(scalar0)) then
+        write(unit) scalar0(1:nc)
+     else
+        block
+           integer, parameter :: IOBUF = 65536
+           double precision :: dbuf(IOBUF)
+           real*4 :: sbuf(IOBUF)
+           integer :: kbuf
+           call amr_resetcount()
+           call amr_nextcell(index)
+           kbuf = 0
+           do while(index.ge.0)
+              if(index.gt.0) then
+                 if(present(scalar0)) dummy = scalar0(index)
+                 if(present(scalar1)) dummy = scalar1(iv1,index)
+                 if(present(scalar2)) dummy = scalar2(iv1,iv2,index)
+              else
+                 dummy = 0.d0
+              endif
+              kbuf = kbuf + 1
+              if(precis.eq.4) then
+                 sbuf(kbuf) = real(dummy, kind=4)
+                 if(kbuf.eq.IOBUF) then
+                    write(unit) sbuf(1:kbuf)
+                    kbuf = 0
+                 endif
+              else
+                 dbuf(kbuf) = dummy
+                 if(kbuf.eq.IOBUF) then
+                    write(unit) dbuf(1:kbuf)
+                    kbuf = 0
+                 endif
+              endif
+              call amr_nextcell(index)
+           enddo
+           if(kbuf.gt.0) then
+              if(precis.eq.4) then
+                 write(unit) sbuf(1:kbuf)
+              else
+                 write(unit) dbuf(1:kbuf)
+              endif
+           endif
+        end block
+     endif
   else
      write(stdo,*) 'INTERNAL ERROR: Output style ',style,' not known.'
      stop
@@ -1543,6 +1687,8 @@ subroutine write_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1, &
      !
      ! Formatted (ASCII) output
      !
+     call integer_to_string(nv,strnv)
+     form='('//trim(strnv)//'(E13.6,1X))'
      call amr_resetcount()
      call amr_nextcell(index)
      do while(index.ge.0) 
@@ -1557,8 +1703,6 @@ subroutine write_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1, &
            if(abs(thedata(ii)).lt.1d-98) thedata(ii)=0.d0
         enddo
         ! End Bugfix 22.02.2016
-        call integer_to_string(nv,strnv)
-        form='('//trim(strnv)//'(E13.6,1X))'
         write(unit,form) thedata(1:nv)
         call amr_nextcell(index)
      enddo
@@ -1580,25 +1724,59 @@ subroutine write_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1, &
      enddo
   elseif(style.eq.3) then
      !
-     ! Binary output: C-compliant unformatted streaming data
+     ! Binary output: C-compliant unformatted streaming data (buffered)
      !
-     call amr_resetcount()
-     call amr_nextcell(index)
-     do while(index.ge.0) 
-        if(index.gt.0) then
-           if(present(vector0)) thedata(1:nv) = vector0(1:nv,index) 
-           if(present(vector1)) thedata(1:nv) = vector1(1:nv,iv1,index) 
-        else
-           thedata(1:nv) = 0.d0
-        endif
-        if(precis.eq.4) then
-           thesdata(1:nv) = thedata(1:nv)
-           write(unit) thesdata(1:nv)
-        else
-           write(unit) thedata(1:nv)
-        endif
-        call amr_nextcell(index)
-     enddo
+     if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8).and. &
+          present(vector0).and.(nv.eq.nv0)) then
+        write(unit) vector0(1:nv,1:nc)
+     else
+        block
+           integer :: nchunk, kbuf
+           double precision, allocatable :: dbuf(:,:)
+           real*4, allocatable :: sbuf(:,:)
+           nchunk = max(1, 65536 / max(1, nv))
+           if(precis.eq.4) then
+              allocate(sbuf(1:nv,1:nchunk))
+           else
+              allocate(dbuf(1:nv,1:nchunk))
+           endif
+           call amr_resetcount()
+           call amr_nextcell(index)
+           kbuf = 0
+           do while(index.ge.0)
+              kbuf = kbuf + 1
+              if(index.gt.0) then
+                 if(present(vector0)) thedata(1:nv) = vector0(1:nv,index)
+                 if(present(vector1)) thedata(1:nv) = vector1(1:nv,iv1,index)
+              else
+                 thedata(1:nv) = 0.d0
+              endif
+              if(precis.eq.4) then
+                 sbuf(1:nv,kbuf) = real(thedata(1:nv), kind=4)
+                 if(kbuf.eq.nchunk) then
+                    write(unit) sbuf(1:nv,1:kbuf)
+                    kbuf = 0
+                 endif
+              else
+                 dbuf(1:nv,kbuf) = thedata(1:nv)
+                 if(kbuf.eq.nchunk) then
+                    write(unit) dbuf(1:nv,1:kbuf)
+                    kbuf = 0
+                 endif
+              endif
+              call amr_nextcell(index)
+           enddo
+           if(kbuf.gt.0) then
+              if(precis.eq.4) then
+                 write(unit) sbuf(1:nv,1:kbuf)
+              else
+                 write(unit) dbuf(1:nv,1:kbuf)
+              endif
+           endif
+           if(allocated(dbuf)) deallocate(dbuf)
+           if(allocated(sbuf)) deallocate(sbuf)
+        end block
+     endif
   else
      write(stdo,*) 'INTERNAL ERROR: Output style ',style,' not known.'
      stop
