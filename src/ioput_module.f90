@@ -691,7 +691,7 @@ subroutine read_electron_numberdensity(action)
      ! Binary input: C-compliant unformatted streaming data
      !
      style = 3
-     open(unit=1,file='electron_numdens.binp',status='old',form='unformatted')
+     open(unit=1,file='electron_numdens.binp',status='old',access='stream')
      read(1) iiformat
      if(iiformat.ne.1) then
         write(stdo,*) 'ERROR: Format number of electron_numdens.binp is invalid/unknown.'
@@ -761,7 +761,7 @@ subroutine read_ion_numberdensity(action)
   !
   inquire(file='ion_numdens.inp',exist=fex1)
   inquire(file='ion_numdens.uinp',exist=fex2)
-  inquire(file='ion_numdens.uinp',exist=fex3)
+  inquire(file='ion_numdens.binp',exist=fex3)
   idum=0
   if(fex1) idum=idum+1
   if(fex2) idum=idum+1
@@ -1474,29 +1474,45 @@ subroutine compute_cellvolumes_amr()
      !
      ! Spherical coordinates
      !
-     do ileaf=1,amr_nrleafs
-        if(amr_tree_present) then
+     if(.not.amr_tree_present) then
+        block
+           double precision :: dr3(amr_grid_nx), dcost(amr_grid_ny), dphi_v(amr_grid_nz)
+           double precision :: vol_yz
+           integer :: idx_loc
+           do ix=1,amr_grid_nx
+              dr3(ix) = (1.d0/3.d0) * (amr_finegrid_xi(ix+1,1,0)**3 - amr_finegrid_xi(ix,1,0)**3)
+           enddo
+           do iy=1,amr_grid_ny
+              dcost(iy) = cos(amr_finegrid_xi(iy,2,0)) - cos(amr_finegrid_xi(iy+1,2,0))
+           enddo
+           do iz=1,amr_grid_nz
+              dphi_v(iz) = amr_finegrid_xi(iz+1,3,0) - amr_finegrid_xi(iz,3,0)
+           enddo
+           idx_loc = 0
+           do iz=1,amr_grid_nz
+              do iy=1,amr_grid_ny
+                 vol_yz = dcost(iy) * dphi_v(iz)
+                 do ix=1,amr_grid_nx
+                    idx_loc = idx_loc + 1
+                    cellvolume(idx_loc) = dr3(ix) * vol_yz
+                 enddo
+              enddo
+           enddo
+        end block
+     else
+        do ileaf=1,amr_nrleafs
            leafindex = amr_theleaf_index(ileaf)
            leaf      => amr_theleafs(ileaf)%link
            do iddr=1,3
               axi(1,iddr) = amr_finegrid_xi(leaf%ixyzf(iddr),iddr,leaf%level)
               axi(2,iddr) = amr_finegrid_xi(leaf%ixyzf(iddr)+1,iddr,leaf%level)
            enddo
-        else
-           leafindex=ileaf
-           call amr_regular_get_ixyz(ileaf,ix,iy,iz)
-           axi(1,1) = amr_finegrid_xi(ix,1,0)
-           axi(2,1) = amr_finegrid_xi(ix+1,1,0)
-           axi(1,2) = amr_finegrid_xi(iy,2,0)
-           axi(2,2) = amr_finegrid_xi(iy+1,2,0)
-           axi(1,3) = amr_finegrid_xi(iz,3,0)
-           axi(2,3) = amr_finegrid_xi(iz+1,3,0)
-        endif
-        cellvolume(leafindex) = (1.d0/3.d0)*                  &
-             ( axi(2,1)**3 - axi(1,1)**3 ) *                  &
-             ( cos(axi(1,2)) - cos(axi(2,2)) ) *              &
-             ( axi(2,3) - axi(1,3) )
-     enddo
+           cellvolume(leafindex) = (1.d0/3.d0)*                  &
+                ( axi(2,1)**3 - axi(1,1)**3 ) *                  &
+                ( cos(axi(1,2)) - cos(axi(2,2)) ) *              &
+                ( axi(2,3) - axi(1,3) )
+        enddo
+     endif
   else
      stop 823
   endif
@@ -1823,8 +1839,9 @@ subroutine do_subbox_extract_and_write(nv,nc,subboxfilename,           &
   integer, optional :: identities(nv)
   double precision :: x0,x1,y0,y1,z0,z1,phi1,theta,phi2
   double precision :: func(nv,nc)
-  double precision :: funcslice(nx,ny,nz,nv)
+  double precision, allocatable :: funcslice(:,:,:,:)
   character*160 :: subboxfilename
+  allocate(funcslice(nx,ny,nz,nv))
   !
   ! Get the sub box
   !
@@ -1867,6 +1884,7 @@ subroutine do_subbox_extract_and_write(nv,nc,subboxfilename,           &
      enddo
   enddo
   close(1)
+  deallocate(funcslice)
 end subroutine do_subbox_extract_and_write
 
 
@@ -1880,8 +1898,9 @@ subroutine do_subbox_levelpop_extract_and_write(nvm1,nv1,nv2,nc,ispec,     &
   integer :: subset(nv1)
   double precision :: x0,x1,y0,y1,z0,z1,phi1,theta,phi2
   double precision :: func(nvm1,nv2,nc)
-  double precision :: funcslice(nx,ny,nz,nvm1,nv2)
+  double precision, allocatable :: funcslice(:,:,:,:,:)
   character*160 :: subboxfilename
+  allocate(funcslice(nx,ny,nz,nvm1,nv2))
   !
   ! Get the sub box
   !
@@ -1920,6 +1939,7 @@ subroutine do_subbox_levelpop_extract_and_write(nvm1,nv1,nv2,nc,ispec,     &
      enddo
   enddo
   close(1)
+  deallocate(funcslice)
 end subroutine do_subbox_levelpop_extract_and_write
 
 
@@ -1984,7 +2004,7 @@ subroutine do_sample_extract_and_write(nv,nc,samplefilename,           &
   implicit none
   integer :: nc,npt,nv,ipt,iv
   double precision :: func(nv,nc)
-  double precision :: values(npt,nv)
+  double precision, allocatable :: values(:,:)
   double precision, pointer :: xpt(:),ypt(:),zpt(:)
   character*160 :: samplefilename
   !
@@ -2002,6 +2022,7 @@ subroutine do_sample_extract_and_write(nv,nc,samplefilename,           &
   !
   ! Get the sampled values
   !
+  allocate(values(npt,nv))
   if(igrid_type.lt.100) then
      if(igrid_coord.lt.100) then
         call amr_sample_3d(nv,nc,npt,xpt,ypt,zpt,func,values)
@@ -2029,6 +2050,7 @@ subroutine do_sample_extract_and_write(nv,nc,samplefilename,           &
      enddo
   enddo
   close(1)
+  deallocate(values)
 end subroutine do_sample_extract_and_write
 
 !--------------------------------------------------------------------------
@@ -2040,7 +2062,7 @@ subroutine do_sample_levelpop_extract_and_write(nvm1,nv1,nv2,nc,ispec, &
   integer :: nc,npt,nv1,nv2,ipt,iv1,ispec,nvm1
   integer :: subset(nv1)
   double precision :: func(nvm1,nv2,nc)
-  double precision :: values(npt,nvm1,nv2)
+  double precision, allocatable :: values(:,:,:)
   double precision, pointer :: xpt(:),ypt(:),zpt(:)
   character*160 :: samplefilename
   !
@@ -2058,6 +2080,7 @@ subroutine do_sample_levelpop_extract_and_write(nvm1,nv1,nv2,nc,ispec, &
   !
   ! Get the sampled values
   !
+  allocate(values(npt,nvm1,nv2))
   if(igrid_type.lt.100) then
      if(igrid_coord.lt.100) then
         call amr_sample2_3d(nvm1,nv2,nc,npt,xpt,ypt,zpt,func,values)
@@ -2085,6 +2108,7 @@ subroutine do_sample_levelpop_extract_and_write(nvm1,nv1,nv2,nc,ispec, &
      enddo
   enddo
   close(1)
+  deallocate(values)
 end subroutine do_sample_levelpop_extract_and_write
 
 
