@@ -2,8 +2,10 @@ SRC = .
 #SRC = /Users/cornelisdullemond/science/prog/radmc-3d/version_2.0/src
 
 # Optimize
-# OPTIM = -O2
-OPTIM = -O2 
+OPTIM = -O3 -fno-math-errno -fno-trapping-math -march=native -flto=auto
+# OPTIM = -O2 
+# Optional Intel oneAPI toolchain (strict IEEE-754 + SVML):
+#   make -f Makefile_normal FF=ifx CC=icx OPTIM="-O3 -xHost -fp-model=precise -ipo"
 
 # The system defines used in executing make
 # FF = /Users/dullemon/libraries/g95-install/bin/powerpc-apple-darwin6.8-g95
@@ -11,15 +13,24 @@ OPTIM = -O2
 # For using the OpenMP parallel version of RADMC-3D one has to add '-fopenmp' in
 # the next command line (see also the RADMC-3D manual).
 FF = gfortran
+CC = gcc
 
 # Boundary check
 # BCHECK   = -fbounds-check
 
+# Optional Profile-Guided Optimization (preserves exact numerical accuracy):
+#   1. make -f Makefile_normal pgo-gen
+#   2. Run representative workload(s) with ./radmc3d
+#   3. make -f Makefile_normal pgo-use
+PGO_DIR   = .pgo_data
+PGO_FLAGS =
+
 # Glueing all the things together
-FFLAGS   = $(OPTIM) $(BCHECK)
+FFLAGS   = $(OPTIM) $(PGO_FLAGS) $(BCHECK)
+CFLAGS   = $(OPTIM) $(PGO_FLAGS)
 #FFLAGS   = $(OPTIM)
 #-Wall
-LFLAGS   = $(OPTIM) 
+LFLAGS   = $(OPTIM) $(PGO_FLAGS)
 #-Wall
 
 #
@@ -76,7 +87,7 @@ radmc3d:            $(OBJ) Makefile
 main.o:             $(SRCMAIN) $(MODULES) Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCMAIN) -o $@
 
-rtglobal_module.o:  $(SRCRTGLOBAL) amr_module.o Makefile
+rtglobal_module.o:  $(SRCRTGLOBAL) amr_module.o constants_module.o Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCRTGLOBAL) -o $@
 
 montecarlo_module.o: $(SRCMONTE) $(DMODULES) Makefile
@@ -91,7 +102,7 @@ polarization_module.o: $(SRCPOL) $(GMODULES) Makefile
 quantum_module.o:   $(SRCQUANTUM) $(GMODULES) Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCQUANTUM) -o $@
 
-mathroutines_module.o: $(SRCMATH) Makefile
+mathroutines_module.o: $(SRCMATH) constants_module.o Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCMATH) -o $@
 
 constants_module.o: $(SRCCONSTANTS) Makefile
@@ -106,10 +117,10 @@ ioput_module.o:     $(SRCIOPUT) $(IMODULES) Makefile
 amr_module.o:       $(SRCAMR) constants_module.o Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCAMR) -o $@
 
-amrray_module.o:    $(SRCAMRRAY) constants_module.o Makefile
+amrray_module.o:    $(SRCAMRRAY) amr_module.o constants_module.o Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCAMRRAY) -o $@
 
-camera_module.o:    $(SRCCAMERA) $(SMODULES) Makefile
+camera_module.o:    $(SRCCAMERA) $(TMODULES) Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCCAMERA) -o $@
 
 lines_module.o:     $(SRCLINES) $(IMODULES) ioput_module.o dust_module.o quantum_module.o  Makefile
@@ -118,7 +129,7 @@ lines_module.o:     $(SRCLINES) $(IMODULES) ioput_module.o dust_module.o quantum
 gascontinuum_module.o:  $(SRCGASCONT) $(IMODULES) ioput_module.o Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCGASCONT) -o $@
 
-sources_module.o:   $(SRCSOURCES) $(DMODULES) Makefile
+sources_module.o:   $(SRCSOURCES) $(SMODULES) Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCSOURCES) -o $@
 
 namelist_module.o:  $(SRCNAMELIST) Makefile
@@ -130,6 +141,22 @@ userdef_module.o:   $(SRCUSERDEF) $(UMODULES) Makefile
 
 install:	    radmc3d
 	            ./install.perl
+
+.PHONY: all install clean cleanmodel cleanall pgo-gen pgo-use pgo-clean
+
+pgo-gen:
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) clean
+	@rm -rf $(PGO_DIR)
+	@mkdir -p $(PGO_DIR)
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) PGO_FLAGS="-fprofile-generate=$(CURDIR)/$(PGO_DIR)" radmc3d
+
+pgo-use:
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) clean
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) PGO_FLAGS="-fprofile-use=$(CURDIR)/$(PGO_DIR) -fprofile-correction" radmc3d
+
+pgo-clean:
+	@rm -rf $(PGO_DIR)
+	@echo PGO profile data removed.
 
 clean:
 	@rm -f	*.o *.mod
@@ -155,4 +182,5 @@ cleanall:
 	   gas_temperature.*inp electrons_numdens.*inp              \
 	   *.binp *.bout *.bdat *.vtk                               \
 	   ions_numdens.*inp
+	@rm -rf $(PGO_DIR)
 	@echo Directory cleaned to basic
