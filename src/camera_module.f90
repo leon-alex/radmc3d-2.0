@@ -2580,8 +2580,21 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
      dxy2_r = ray_cart_dirx*ray_cart_dirx + ray_cart_diry*ray_cart_diry
      dz2_r  = ray_cart_dirz*ray_cart_dirz
   endif
-  can_c_1st_sph2d = .false.
-  can_c_2nd_sph2d = .false.
+  can_c_1st_sph2d = is_spher_2d_c .and. use_cache .and. (camera_tracemode.eq.1) .and.       &
+                    (.not.camera_stokesvector) .and. (.not.has_sph_c) .and.                 &
+                    (.not.allocated(amrray_spheres_r)) .and. (.not.use_maxda_c) .and.       &
+                    (alignment_mode.eq.0) .and. (incl_thermbc.eq.0) .and.                   &
+                    (debug_check_all.eq.0) .and. (sources_cache_nst.eq.1) .and.             &
+                    allocated(amrray_finegrid_rsq) .and. allocated(amrray_finegrid_th) .and.&
+                    allocated(cam_sph_topq) .and. allocated(cam_sph_rc)
+  can_c_2nd_sph2d = is_spher_2d_c .and. use_vmulti .and. (camera_tracemode.eq.1) .and.      &
+                    (.not.camera_stokesvector) .and. (.not.camera_catch_doppler_line) .and. &
+                    (.not.sources_vertex_cont_zero) .and. (.not.has_sph_c) .and.            &
+                    (.not.allocated(amrray_spheres_r)) .and. (amr_xdim.eq.1) .and.          &
+                    (amr_ydim.eq.1) .and. (amr_zdim.eq.0) .and. (incl_thermbc.eq.0) .and.   &
+                    (debug_check_all.eq.0) .and. (sources_vertex_multi_nst.eq.1) .and.      &
+                    allocated(amrray_finegrid_rsq) .and. allocated(amrray_finegrid_th) .and.&
+                    allocated(cam_sph_topq) .and. allocated(cam_sph_rc)
   if(can_c_1st_sph2d .or. can_c_2nd_sph2d) then
      mirror_c = merge(1_c_int, 0_c_int, amrray_mirror_equator)
      do_cdx_c = merge(1_c_int, 0_c_int, do_celldxmin)
@@ -3247,27 +3260,10 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                     !
                     if(.not.any_jump) then
                        if(.not.camera_stokesvector) then
-                          !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,jp_s,jc_s,sp_s,sc_s,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
-                          do k_m=1,nf_c
-                             inu    = inu0 + k_m - 1
-                             ap_s   = anu_m(k_m,ip_m) + ln_anu_m(k_m,ip_m)
-                             ac_s   = anu_m(k_m,ic_m) + ln_anu_m(k_m,ic_m)
-                             jp_s   = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
-                             jc_s   = jnu_m(k_m,1,ic_m) + ln_jnu_m(k_m,ic_m)
-                             dtau1  = (ap_s + ac_s) * half_ds
-                             tmax_s = (jp_s + jc_s) * half_ds
-                             xp     = exp(-min(dtau1, 709.d0))
-                             e0     = 1.d0 - xp
-                             e1     = dtau1 - e0
-                             bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                             ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                             xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
-                             sp_s   = jp_s / (ap_s + 1.d-99)
-                             sc_s   = jc_s / (ac_s + 1.d-99)
-                             qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
-                             qdr_s  = min(qdr_s, tmax_s)
-                             intensity(inu,1) = xp * intensity(inu,1) + qdr_s
-                          enddo
+                          call radmc_rt2nd_doppcatch_nojump_avx2(int(nf_c,c_int), half_ds, &
+                               anu_m(1,ip_m), anu_m(1,ic_m), jnu_m(1,1,ip_m), jnu_m(1,1,ic_m), &
+                               ln_anu_m(1,ip_m), ln_anu_m(1,ic_m), ln_jnu_m(1,ip_m), ln_jnu_m(1,ic_m), &
+                               intensity(inu0,1))
                        else
                           do k_m=1,nf_c
                              inu     = inu0 + k_m - 1
