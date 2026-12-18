@@ -3904,3 +3904,235 @@ int radmc_cam_trace4_cart_amr_avx2(
 
 
 
+/* ============================================================================
+ * Fast lock-free IEEE-754 scientific ASCII formatters (zero log10, zero 64-bit
+ * digit divisions) for camera_write_image and camera_write_tausurface_3d.
+ * ============================================================================ */
+
+static const char radmc_dig2[200] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+static const double radmc_pow10_pos[106] = {
+    1e0,   1e1,   1e2,   1e3,   1e4,   1e5,   1e6,   1e7,   1e8,   1e9,
+    1e10,  1e11,  1e12,  1e13,  1e14,  1e15,  1e16,  1e17,  1e18,  1e19,
+    1e20,  1e21,  1e22,  1e23,  1e24,  1e25,  1e26,  1e27,  1e28,  1e29,
+    1e30,  1e31,  1e32,  1e33,  1e34,  1e35,  1e36,  1e37,  1e38,  1e39,
+    1e40,  1e41,  1e42,  1e43,  1e44,  1e45,  1e46,  1e47,  1e48,  1e49,
+    1e50,  1e51,  1e52,  1e53,  1e54,  1e55,  1e56,  1e57,  1e58,  1e59,
+    1e60,  1e61,  1e62,  1e63,  1e64,  1e65,  1e66,  1e67,  1e68,  1e69,
+    1e70,  1e71,  1e72,  1e73,  1e74,  1e75,  1e76,  1e77,  1e78,  1e79,
+    1e80,  1e81,  1e82,  1e83,  1e84,  1e85,  1e86,  1e87,  1e88,  1e89,
+    1e90,  1e91,  1e92,  1e93,  1e94,  1e95,  1e96,  1e97,  1e98,  1e99,
+    1e100, 1e101, 1e102, 1e103, 1e104, 1e105
+};
+
+static inline void radmc_init_pow10_c(void) { }
+
+static inline void radmc_fmt_e21_14_one(double val, char * __restrict s)
+{
+    if (val == 0.0) {
+        memcpy(s, " 0.00000000000000E+00", 21);
+        return;
+    }
+    double av;
+    if (val < 0.0) { s[0] = '-'; av = -val; }
+    else           { s[0] = ' '; av =  val; }
+
+    if (__builtin_expect(!(av >= 1.0e-98 && av <= 1.0e98), 0)) {
+        char tmp[32];
+        int len = snprintf(tmp, sizeof(tmp), "%21.13E", val);
+        if (len == 21) {
+            memcpy(s, tmp, 21);
+        } else if (len > 21) {
+            memcpy(s, tmp, 21);
+        } else {
+            int pad = 21 - len;
+            for (int j = 0; j < pad; ++j) s[j] = ' ';
+            memcpy(s + pad, tmp, (size_t)len);
+        }
+        return;
+    }
+
+    uint64_t bits;
+    memcpy(&bits, &av, sizeof(bits));
+    const int exp2 = (int)((bits >> 52) & 0x7ffU) - 1023;
+    /* floor(exp2 * log10(2)) + 1 within +/-1, using strictly non-negative shift */
+    int e = (((exp2 + 1024) * 78913) >> 18) - 307;
+    if (e < -100) e = -100;
+    if (e >  100) e =  100;
+
+    double m = (e >= 0) ? (av / radmc_pow10_pos[e]) : (av * radmc_pow10_pos[-e]);
+    if (m >= 1.0)      { m *= 0.1;  e += 1; }
+    else if (m < 0.1)  { m *= 10.0; e -= 1; }
+
+    uint64_t q = (uint64_t)(m * 1.0e14 + 0.5);
+    if (__builtin_expect(q >= 100000000000000ULL, 0)) {
+        q = 10000000000000ULL;
+        e += 1;
+    }
+    if (__builtin_expect(e < -99 || e > 99, 0)) {
+        char tmp[32];
+        int len = snprintf(tmp, sizeof(tmp), "%21.13E", val);
+        int ncp = (len < 21) ? len : 21;
+        int pad = 21 - ncp;
+        for (int j = 0; j < pad; ++j) s[j] = ' ';
+        memcpy(s + pad, tmp, (size_t)ncp);
+        return;
+    }
+
+    /* Split 14-digit q into 6-digit hi + 8-digit lo for fast 32-bit digit pairs */
+    const uint32_t hi = (uint32_t)(q / 100000000ULL);
+    const uint32_t lo = (uint32_t)(q - (uint64_t)hi * 100000000ULL);
+
+    const uint32_t p0 = hi / 10000U;
+    const uint32_t hr = hi - p0 * 10000U;
+    const uint32_t p1 = hr / 100U;
+    const uint32_t p2 = hr - p1 * 100U;
+
+    const uint32_t lo_hi = lo / 10000U;
+    const uint32_t lo_lo = lo - lo_hi * 10000U;
+    const uint32_t p3 = lo_hi / 100U;
+    const uint32_t p4 = lo_hi - p3 * 100U;
+    const uint32_t p5 = lo_lo / 100U;
+    const uint32_t p6 = lo_lo - p5 * 100U;
+
+    s[1] = '0'; s[2] = '.';
+    memcpy(s +  3, radmc_dig2 + 2U * p0, 2);
+    memcpy(s +  5, radmc_dig2 + 2U * p1, 2);
+    memcpy(s +  7, radmc_dig2 + 2U * p2, 2);
+    memcpy(s +  9, radmc_dig2 + 2U * p3, 2);
+    memcpy(s + 11, radmc_dig2 + 2U * p4, 2);
+    memcpy(s + 13, radmc_dig2 + 2U * p5, 2);
+    memcpy(s + 15, radmc_dig2 + 2U * p6, 2);
+    s[17] = 'E';
+    int ae;
+    if (e >= 0) { s[18] = '+'; ae =  e; }
+    else        { s[18] = '-'; ae = -e; }
+    memcpy(s + 19, radmc_dig2 + 2 * ae, 2);
+}
+
+static inline void radmc_fmt_e13_6_one(double val, char * __restrict s)
+{
+    if (val == 0.0) {
+        memcpy(s, " 0.000000E+00", 13);
+        return;
+    }
+    double av;
+    if (val < 0.0) { s[0] = '-'; av = -val; }
+    else           { s[0] = ' '; av =  val; }
+
+    if (__builtin_expect(!(av >= 1.0e-98 && av <= 1.0e98), 0)) {
+        char tmp[32];
+        int len = snprintf(tmp, sizeof(tmp), "%13.5E", val);
+        int ncp = (len < 13) ? len : 13;
+        int pad = 13 - ncp;
+        for (int j = 0; j < pad; ++j) s[j] = ' ';
+        memcpy(s + pad, tmp, (size_t)ncp);
+        return;
+    }
+
+    uint64_t bits;
+    memcpy(&bits, &av, sizeof(bits));
+    const int exp2 = (int)((bits >> 52) & 0x7ffU) - 1023;
+    int e = (((exp2 + 1024) * 78913) >> 18) - 307;
+    if (e < -100) e = -100;
+    if (e >  100) e =  100;
+
+    double m = (e >= 0) ? (av / radmc_pow10_pos[e]) : (av * radmc_pow10_pos[-e]);
+    if (m >= 1.0)      { m *= 0.1;  e += 1; }
+    else if (m < 0.1)  { m *= 10.0; e -= 1; }
+
+    uint32_t q = (uint32_t)(m * 1.0e6 + 0.5);
+    if (__builtin_expect(q >= 1000000U, 0)) {
+        q = 100000U;
+        e += 1;
+    }
+    if (__builtin_expect(e < -99 || e > 99, 0)) {
+        char tmp[32];
+        int len = snprintf(tmp, sizeof(tmp), "%13.5E", val);
+        int ncp = (len < 13) ? len : 13;
+        int pad = 13 - ncp;
+        for (int j = 0; j < pad; ++j) s[j] = ' ';
+        memcpy(s + pad, tmp, (size_t)ncp);
+        return;
+    }
+
+    const uint32_t p0 = q / 10000U;
+    const uint32_t qr = q - p0 * 10000U;
+    const uint32_t p1 = qr / 100U;
+    const uint32_t p2 = qr - p1 * 100U;
+
+    s[1] = '0'; s[2] = '.';
+    memcpy(s + 3, radmc_dig2 + 2U * p0, 2);
+    memcpy(s + 5, radmc_dig2 + 2U * p1, 2);
+    memcpy(s + 7, radmc_dig2 + 2U * p2, 2);
+    s[9] = 'E';
+    int ae;
+    if (e >= 0) { s[10] = '+'; ae =  e; }
+    else        { s[10] = '-'; ae = -e; }
+    memcpy(s + 11, radmc_dig2 + 2 * ae, 2);
+}
+
+void radmc_fmt_e21_14_row(int nx, int donoclip, const double * __restrict vals, char * __restrict out)
+{
+    radmc_init_pow10_c();
+    for (int ix = 0; ix < nx; ++ix) {
+        char *dst = out + (size_t)ix * 22;
+        const double v = vals[ix];
+        if (donoclip || v > 1.0e-97) {
+            radmc_fmt_e21_14_one(v, dst);
+            dst[21] = '\n';
+        } else {
+            memcpy(dst, " 0.00000000000000E+00\n", 22);
+        }
+    }
+}
+
+void radmc_fmt_e21_14_stokes_row(
+    int nx, int donoclip,
+    const double * __restrict vI, const double * __restrict vQ,
+    const double * __restrict vU, const double * __restrict vV,
+    char * __restrict out)
+{
+    radmc_init_pow10_c();
+    for (int ix = 0; ix < nx; ++ix) {
+        char *dst = out + (size_t)ix * 89;
+        const double st[4] = { vI[ix], vQ[ix], vU[ix], vV[ix] };
+        for (int k = 0; k < 4; ++k) {
+            char *f = dst + k * 22;
+            const double v = st[k];
+            if (!donoclip && fabs(v) <= 1.0e-97) {
+                memcpy(f, " 0.00000000000000E+00 ", 22);
+            } else {
+                radmc_fmt_e21_14_one(v, f);
+                f[21] = ' ';
+            }
+        }
+        dst[88] = '\n';
+    }
+}
+
+void radmc_fmt_e13_6_t3d_row(
+    int nx,
+    const double * __restrict vx,
+    const double * __restrict vy,
+    const double * __restrict vz,
+    char * __restrict out)
+{
+    radmc_init_pow10_c();
+    for (int ix = 0; ix < nx; ++ix) {
+        char *dst = out + (size_t)ix * 43;
+        radmc_fmt_e13_6_one(vx[ix], dst);
+        dst[13] = ' ';
+        radmc_fmt_e13_6_one(vy[ix], dst + 14);
+        dst[27] = ' ';
+        radmc_fmt_e13_6_one(vz[ix], dst + 28);
+        dst[41] = ' ';
+        dst[42] = '\n';
+    }
+}
+
