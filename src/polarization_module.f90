@@ -616,6 +616,19 @@ module polarization_module
 use mathroutines_module
 use rtglobal_module
 use constants_module
+use, intrinsic :: iso_c_binding
+
+interface
+   subroutine radmc_pol2d_accum_avx2(nrdirs,nmu,is_pol,add_mode,z_stride,single_step, &
+        cosp,sinp,proj,stokes0,col_vecs,lut,mui,invd,za,zb,dst) bind(C, name="radmc_pol2d_accum_avx2")
+     import :: c_int, c_double
+     integer(c_int), intent(in) :: nrdirs,nmu,is_pol,add_mode,z_stride,single_step
+     real(c_double), intent(in) :: cosp(*),sinp(*),proj(*),stokes0(*),col_vecs(*)
+     integer(c_int), intent(in) :: lut(*)
+     real(c_double), intent(in) :: mui(*),invd(*),za(*),zb(*)
+     real(c_double), intent(inout) :: dst(*)
+   end subroutine radmc_pol2d_accum_avx2
+end interface
 
 type photon
    double precision :: E,Q,U,V
@@ -626,6 +639,17 @@ integer, parameter :: pol_nphi=128
 double precision :: pol_lin(1:pol_nphi+1)
 double precision :: pol_intsin2phi(1:pol_nphi+1),pol_intcos2phi(1:pol_nphi+1)
 logical :: polarization_initialized=.false.
+!
+! O(1) direct-mapped lookup table for scat_mui_grid (strictly decreasing from +1 to -1)
+! 16384 bins => bin width 1.22e-4 < 1-cos(1 deg), so <=1 grid point per bin for standard grids!
+!
+integer, parameter :: pol_lut_nbins = 16384
+double precision, parameter :: pol_lut_scale = 8192.d0
+integer :: pol_mu_lut(0:pol_lut_nbins) = 1
+double precision, allocatable :: pol_mu_invd(:)
+logical :: pol_mu_lut_ready = .false.
+logical :: pol_mu_lut_single_step = .false.
+integer :: pol_mu_lut_nmu = 0
 
 contains
 
@@ -720,7 +744,7 @@ subroutine polarization_randomorient_mc_scatter(phot,nmu,mui, &
   double precision :: theta,x,y,z
   double precision :: E,Q,U,V,phi,r,eps,eps1,cos2a,sin2a
   double precision :: zz11,zz12,zz22,zz33,zz34,zz44
-  double precision :: a1,a2,a3,val1,val2,rnumber,dummy
+  double precision :: a1,a2,a3,val1,val2,rnumber,dummy,cosphi,sinphi,invE
   integer :: i,jlo
   logical :: pol
   !
@@ -728,57 +752,53 @@ subroutine polarization_randomorient_mc_scatter(phot,nmu,mui, &
   !
   if(.not.polarization_initialized) call polarization_init()
   !
-  ! Check mu-grid
+  ! Check mu-grid and vectors only in debug mode
   !
-  if(nmu.lt.2) then
-     write(stdo,*) 'ERROR: If you use the full phase function for dust scattering,'
-     write(stdo,*) '       you must have at least two mu=cos(theta) points, one for'
-     write(stdo,*) '       mu=-1 and one for mu=+1.'
-     stop
-  endif
-  if(mui(1).gt.mui(nmu)) then
-     if((mui(1).ne.1.d0).or.(mui(nmu).ne.-1.d0)) then
-        write(stdo,*) 'ERROR in polarization module: Mu-grid must go from -1 to 1 or 1 to -1.'
+  if(debug_check_all.eq.1) then
+     if(nmu.lt.2) then
+        write(stdo,*) 'ERROR: If you use the full phase function for dust scattering,'
+        write(stdo,*) '       you must have at least two mu=cos(theta) points, one for'
+        write(stdo,*) '       mu=-1 and one for mu=+1.'
         stop
      endif
-  else
-     if((mui(nmu).ne.1.d0).or.(mui(1).ne.-1.d0)) then
-        write(stdo,*) 'ERROR in polarization module: Mu-grid must go from -1 to 1 or 1 to -1.'
-        stop
+     if(mui(1).gt.mui(nmu)) then
+        if((mui(1).ne.1.d0).or.(mui(nmu).ne.-1.d0)) then
+           write(stdo,*) 'ERROR in polarization module: Mu-grid must go from -1 to 1 or 1 to -1.'
+           stop
+        endif
+     else
+        if((mui(nmu).ne.1.d0).or.(mui(1).ne.-1.d0)) then
+           write(stdo,*) 'ERROR in polarization module: Mu-grid must go from -1 to 1 or 1 to -1.'
+           stop
+        endif
+     endif
+     if(thetai(1).lt.thetai(nmu)) then
+        if((thetai(1).ne.0.d0).or.(abs(thetai(nmu)-pi).gt.1.d-6)) then
+           write(stdo,*) 'ERROR in polarization module: theta-grid must go from 0 to pi or pi to 0.'
+           stop
+        endif
+     else
+        if((thetai(nmu).ne.0.d0).or.(abs(thetai(1)-pi).gt.1.d-6)) then
+           write(stdo,*) 'ERROR in polarization module: theta-grid must go from 0 to pi or pi to 0.'
+           stop
+        endif
+     endif
+     dummy = phot%n(1)**2+phot%n(2)**2+phot%n(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: n-vector not unit vector'
+        stop 41
+     endif
+     dummy = phot%s(1)**2+phot%s(2)**2+phot%s(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: s-vector not unit vector'
+        stop 42
+     endif
+     dummy = phot%n(1)*phot%s(1)+phot%n(2)*phot%s(2)+phot%n(3)*phot%s(3)
+     if(abs(dummy).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: s-vector not perpendicular to n-vector'
+        stop 43
      endif
   endif
-  ! Bugfix 2017.03.15: Now check also if the theta grid is ok
-  if(thetai(1).lt.thetai(nmu)) then
-     if((thetai(1).ne.0.d0).or.(abs(thetai(nmu)-pi).gt.1.d-6)) then
-        write(stdo,*) 'ERROR in polarization module: theta-grid must go from 0 to pi or pi to 0.'
-        stop
-     endif
-  else
-     if((thetai(nmu).ne.0.d0).or.(abs(thetai(1)-pi).gt.1.d-6)) then
-        write(stdo,*) 'ERROR in polarization module: theta-grid must go from 0 to pi or pi to 0.'
-        stop
-     endif
-  endif
-  !
-  !##########################################################################
-  ! Check the self-consistency of the s and n vectors
-  ! (this can be removed for speed, once the code is validated)
-  dummy = phot%n(1)**2+phot%n(2)**2+phot%n(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: n-vector not unit vector'
-     stop 41
-  endif
-  dummy = phot%s(1)**2+phot%s(2)**2+phot%s(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: s-vector not unit vector'
-     stop 42
-  endif
-  dummy = phot%n(1)*phot%s(1)+phot%n(2)*phot%s(2)+phot%n(3)*phot%s(3)
-  if(abs(dummy).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: s-vector not perpendicular to n-vector'
-     stop 43
-  endif
-  !##########################################################################
   !
   ! Determine if input photon is polarized
   !
@@ -845,9 +865,10 @@ subroutine polarization_randomorient_mc_scatter(phot,nmu,mui, &
      ! rnumber only against Z[1,1]. The fact that we can thus use
      ! pretabulated functions can save us a lot of computation time.
      !
+     invE    = 1.d0 / phot%E
      a1      = Zint11
-     a2      = Zint12*phot%Q/phot%E
-     a3      = Zint12*phot%U/phot%E
+     a2      = Zint12*phot%Q*invE
+     a3      = Zint12*phot%U*invE
      rnumber = a1 * pol_lin(pol_nphi+1) * ran2(iseed)
      call hunt3(a1,a2,a3,pol_lin,pol_intcos2phi,pol_intsin2phi, &
                 pol_nphi+1,rnumber,jlo)
@@ -869,36 +890,27 @@ subroutine polarization_randomorient_mc_scatter(phot,nmu,mui, &
      phi=ran2(iseed)*twopi
   endif
   !
-  ! The scattering plane is now chosen.
+  ! Rotate phot%s around orthogonal unit vector phot%n by phi, reusing cos(phi), sin(phi)
+  ! for the double-angle Stokes rotation (saves cos(2*phi), sin(2*phi))
   !
-  ! Now rotate the Stokes vector to the new plane, i.e. such that the new
-  ! reference plane for the polatization (determined by the unit vector
-  ! (s(1),s(2),s(3)) that is perpendicular to (n(1),n(2),n(3)) becomes
-  ! perpendicular to the plane in which the scattering deflection takes
-  ! place. Note that the s-vector points in the y' direction while the
-  ! scattering takes place in the positive x' direction.
-  !
-  call polarization_rotateunitvector(phot%s,phot%n,phi)
+  cosphi = cos(phi)
+  sinphi = sin(phi)
+  x = phot%s(1)*cosphi + (phot%n(2)*phot%s(3) - phot%n(3)*phot%s(2))*sinphi
+  y = phot%s(2)*cosphi + (phot%n(3)*phot%s(1) - phot%n(1)*phot%s(3))*sinphi
+  z = phot%s(3)*cosphi + (phot%n(1)*phot%s(2) - phot%n(2)*phot%s(1))*sinphi
+  phot%s(1) = x
+  phot%s(2) = y
+  phot%s(3) = z
   !
   ! Then rotate the Stokes vector to the new reference system. 
   !
   if(pol) then
-     !
-     ! Compute the cos(2*phi) and sin(2*phi)
-     !
-     cos2a = cos(2*phi)
-     sin2a = sin(2*phi)
-     !
-     ! Do the rotation
-     !
+     cos2a = cosphi*cosphi - sinphi*sinphi
+     sin2a = 2.d0*sinphi*cosphi
      Q =  phot%Q*cos2a + phot%U*sin2a
      U = -phot%Q*sin2a + phot%U*cos2a
-     !
-     ! Copy U and Q back to the photon structure
-     ! 
-     phot%Q = Q  
+     phot%Q = Q
      phot%U = U
-     !
   endif
   !
   ! From now on the scattering happens in the plane defined by the
@@ -1109,40 +1121,38 @@ subroutine polarization_randomorient_scatsource(phot,nobs,sobs,nmu,mui, &
   integer :: jlo
   logical :: pol
   !
-  !##########################################################################
-  ! Check the self-consistency of the s and n vectors
-  ! (this can be removed for speed, once the code is validated)
-  dummy = phot%n(1)**2+phot%n(2)**2+phot%n(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: n-vector not unit vector'
-     stop 41
+  if(debug_check_all.eq.1) then
+     dummy = phot%n(1)**2+phot%n(2)**2+phot%n(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: n-vector not unit vector'
+        stop 41
+     endif
+     dummy = phot%s(1)**2+phot%s(2)**2+phot%s(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: s-vector not unit vector'
+        stop 42
+     endif
+     dummy = phot%n(1)*phot%s(1)+phot%n(2)*phot%s(2)+phot%n(3)*phot%s(3)
+     if(abs(dummy).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: s-vector not perpendicular to n-vector'
+        stop 43
+     endif
+     dummy = nobs(1)**2+nobs(2)**2+nobs(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: nobs-vector not unit vector'
+        stop 51
+     endif
+     dummy = sobs(1)**2+sobs(2)**2+sobs(3)**2
+     if(abs(dummy-1.d0).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: sobs-vector not unit vector'
+        stop 52
+     endif
+     dummy = nobs(1)*sobs(1)+nobs(2)*sobs(2)+nobs(3)*sobs(3)
+     if(abs(dummy).gt.1d-10) then
+        write(stdo,*) 'ERROR in polarization module: sobs-vector not perpendicular to nobs-vector'
+        stop 53
+     endif
   endif
-  dummy = phot%s(1)**2+phot%s(2)**2+phot%s(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: s-vector not unit vector'
-     stop 42
-  endif
-  dummy = phot%n(1)*phot%s(1)+phot%n(2)*phot%s(2)+phot%n(3)*phot%s(3)
-  if(abs(dummy).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: s-vector not perpendicular to n-vector'
-     stop 43
-  endif
-  dummy = nobs(1)**2+nobs(2)**2+nobs(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: nobs-vector not unit vector'
-     stop 51
-  endif
-  dummy = sobs(1)**2+sobs(2)**2+sobs(3)**2
-  if(abs(dummy-1.d0).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: sobs-vector not unit vector'
-     stop 52
-  endif
-  dummy = nobs(1)*sobs(1)+nobs(2)*sobs(2)+nobs(3)*sobs(3)
-  if(abs(dummy).gt.1d-10) then
-     write(stdo,*) 'ERROR in polarization module: sobs-vector not perpendicular to nobs-vector'
-     stop 53
-  endif
-  !##########################################################################
   !
   ! Determine if input photon is polarized
   !
@@ -1182,21 +1192,19 @@ subroutine polarization_randomorient_scatsource(phot,nobs,sobs,nmu,mui, &
      !
      ! Normalize to unit
      !
-     slen     = sqrt(slen)
-     sscat(1) = sscat(1) / slen
-     sscat(2) = sscat(2) / slen
-     sscat(3) = sscat(3) / slen
+     slen     = 1.d0 / sqrt(slen)
+     sscat(1) = sscat(1) * slen
+     sscat(2) = sscat(2) * slen
+     sscat(3) = sscat(3) * slen
   endif
-  !
-  !#####################################################################
-  ! The following is only for self-consistency check; can be removed later
-  inp     = sscat(1)*phot%n(1) + sscat(2)*phot%n(2) + sscat(3)*phot%n(3) 
-  if(abs(inp).gt.1d-6) then
-     write(stdo,*) 'ERROR in polarization module: Something went wrong with sscat in '
-     write(stdo,*) '      polarization_scatsource().'
-     stop
+  if(debug_check_all.eq.1) then
+     inp = sscat(1)*phot%n(1) + sscat(2)*phot%n(2) + sscat(3)*phot%n(3)
+     if(abs(inp).gt.1d-6) then
+        write(stdo,*) 'ERROR in polarization module: Something went wrong with sscat in '
+        write(stdo,*) '      polarization_scatsource().'
+        stop
+     endif
   endif
-  !#####################################################################
   !
   ! If input photon is polarized then we must rotate the Stokes
   ! vector to a new basis such that the x'-direction is in the
@@ -1246,14 +1254,15 @@ subroutine polarization_randomorient_scatsource(phot,nobs,sobs,nmu,mui, &
   !
   ! Find the scattering angle mu = cos(theta)
   !
-  mu = phot%n(1)*nobs(1) + phot%n(2)*nobs(2) + phot%n(3)*nobs(3) 
-  !
-  ! Find this in the mui table
-  !
+  mu = phot%n(1)*nobs(1) + phot%n(2)*nobs(2) + phot%n(3)*nobs(3)
+  mu = max(-1.d0, min(1.d0, mu))
   call hunt(mui,nmu,mu,jlo)
+  if(jlo.lt.1) jlo = 1
+  if(jlo.ge.nmu) jlo = nmu - 1
   eps  = (mu-mui(jlo))/(mui(jlo+1)-mui(jlo))
+  if(eps.lt.0.d0) eps = 0.d0
+  if(eps.gt.1.d0) eps = 1.d0
   eps1 = 1.d0-eps
-  if((eps.lt.0.d0).or.(eps.gt.1.d0)) stop 445
   !
   ! Check whether the input photon is polarized
   !
@@ -1341,6 +1350,791 @@ subroutine polarization_randomorient_scatsource(phot,nobs,sobs,nmu,mui, &
 end subroutine polarization_randomorient_scatsource
 
 
+!------------------------------------------------------------------------
+!   MULTI-SPECIES PACKED POLARIZED SCATTERING SOURCE (GEOMETRY ONCE)
+!
+! Computes sum_{ispec=1..nspec} dens(ispec) * M(ispec, mu) * S_phot
+! rotated into observer frame, doing geometry / hunt / Stokes rotations
+! ONCE across all species and using stride-1 packed zmat(6, nmu, nspec).
+!------------------------------------------------------------------------
+subroutine polarization_randomorient_scatsource_ms(phot,nobs,sobs,nmu,mui, &
+                                   nspec,dens,zmat,src)
+  implicit none
+  type(photon), intent(in) :: phot
+  integer, intent(in) :: nmu, nspec
+  double precision, intent(in) :: nobs(1:3), sobs(1:3), mui(1:nmu)
+  double precision, intent(in) :: dens(1:nspec), zmat(1:6,1:nmu,1:nspec)
+  double precision, intent(out) :: src(1:4)
+  double precision :: sscat(1:3),slen,inv_slen,cosa,sina,cos2a,sin2a
+  double precision :: zz11,zz12,zz22,zz33,zz34,zz44
+  double precision :: eps,eps1,E,Q,U,V,sq,su,mu,d_sp
+  double precision :: tin(1:3),tobs(1:3)
+  integer :: jlo,ispec,ibin
+  logical :: pol
+  !
+  pol = (phot%Q.ne.0.d0).or.(phot%U.ne.0.d0).or.(phot%V.ne.0.d0)
+  !
+  sscat(1) = phot%n(2) * nobs(3) - phot%n(3) * nobs(2)
+  sscat(2) = phot%n(3) * nobs(1) - phot%n(1) * nobs(3)
+  sscat(3) = phot%n(1) * nobs(2) - phot%n(2) * nobs(1)
+  slen = sscat(1)*sscat(1) + sscat(2)*sscat(2) + sscat(3)*sscat(3)
+  if(slen.lt.1.d-14) then
+     call polarization_make_s_vector(phot%n,sscat)
+     inv_slen = 1.d0
+  else
+     inv_slen = 1.d0 / slen
+  endif
+  !
+  if(pol) then
+     tin(1) = phot%n(2)*phot%s(3) - phot%n(3)*phot%s(2)
+     tin(2) = phot%n(3)*phot%s(1) - phot%n(1)*phot%s(3)
+     tin(3) = phot%n(1)*phot%s(2) - phot%n(2)*phot%s(1)
+     cosa   = sscat(1)*phot%s(1) + sscat(2)*phot%s(2) + sscat(3)*phot%s(3)
+     sina   = sscat(1)*tin(1)    + sscat(2)*tin(2)    + sscat(3)*tin(3)
+     cos2a  = (cosa*cosa - sina*sina) * inv_slen
+     sin2a  = (2.d0*sina*cosa) * inv_slen
+     E =  phot%E
+     Q =  phot%Q*cos2a + phot%U*sin2a
+     U = -phot%Q*sin2a + phot%U*cos2a
+     V =  phot%V
+  else
+     E = phot%E
+     Q = 0.d0
+     U = 0.d0
+     V = 0.d0
+  endif
+  !
+  mu = phot%n(1)*nobs(1) + phot%n(2)*nobs(2) + phot%n(3)*nobs(3)
+  mu = max(-1.d0, min(1.d0, mu))
+  if(pol_mu_lut_ready .and. (nmu.eq.pol_mu_lut_nmu)) then
+     ibin = min(pol_lut_nbins, max(0, int((1.d0 - mu) * pol_lut_scale)))
+     jlo = pol_mu_lut(ibin)
+     if(pol_mu_lut_single_step) then
+        if((jlo.lt.nmu-1).and.(mu.lt.mui(jlo+1))) jlo = jlo + 1
+     else
+        do while((jlo.lt.nmu-1).and.(mu.lt.mui(jlo+1)))
+           jlo = jlo + 1
+        enddo
+     endif
+     eps = (mu - mui(jlo)) * pol_mu_invd(jlo)
+  else
+     call hunt(mui,nmu,mu,jlo)
+     if(jlo.lt.1) jlo = 1
+     if(jlo.ge.nmu) jlo = nmu - 1
+     eps = (mu - mui(jlo)) / (mui(jlo+1) - mui(jlo))
+  endif
+  if(eps.lt.0.d0) eps = 0.d0
+  if(eps.gt.1.d0) eps = 1.d0
+  eps1 = 1.d0 - eps
+  !
+  if(pol) then
+     zz11 = 0.d0; zz12 = 0.d0; zz22 = 0.d0
+     zz33 = 0.d0; zz34 = 0.d0; zz44 = 0.d0
+     do ispec=1,nspec
+        d_sp = dens(ispec)
+        if(d_sp.le.0.d0) cycle
+        zz11 = zz11 + d_sp * (eps1*zmat(1,jlo,ispec) + eps*zmat(1,jlo+1,ispec))
+        zz12 = zz12 + d_sp * (eps1*zmat(2,jlo,ispec) + eps*zmat(2,jlo+1,ispec))
+        zz22 = zz22 + d_sp * (eps1*zmat(3,jlo,ispec) + eps*zmat(3,jlo+1,ispec))
+        zz33 = zz33 + d_sp * (eps1*zmat(4,jlo,ispec) + eps*zmat(4,jlo+1,ispec))
+        zz34 = zz34 + d_sp * (eps1*zmat(5,jlo,ispec) + eps*zmat(5,jlo+1,ispec))
+        zz44 = zz44 + d_sp * (eps1*zmat(6,jlo,ispec) + eps*zmat(6,jlo+1,ispec))
+     enddo
+     src(1) =  zz11 * E + zz12 * Q
+     src(2) =  zz12 * E + zz22 * Q
+     src(3) =  zz33 * U + zz34 * V
+     src(4) = -zz34 * U + zz44 * V
+  else
+     zz11 = 0.d0; zz12 = 0.d0
+     do ispec=1,nspec
+        d_sp = dens(ispec)
+        if(d_sp.le.0.d0) cycle
+        zz11 = zz11 + d_sp * (eps1*zmat(1,jlo,ispec) + eps*zmat(1,jlo+1,ispec))
+        zz12 = zz12 + d_sp * (eps1*zmat(2,jlo,ispec) + eps*zmat(2,jlo+1,ispec))
+     enddo
+     src(1) = zz11 * E
+     src(2) = zz12 * E
+     src(3) = 0.d0
+     src(4) = 0.d0
+  endif
+  !
+  tobs(1) = sobs(2)*nobs(3) - sobs(3)*nobs(2)
+  tobs(2) = sobs(3)*nobs(1) - sobs(1)*nobs(3)
+  tobs(3) = sobs(1)*nobs(2) - sobs(2)*nobs(1)
+  cosa   = sscat(1)*sobs(1) + sscat(2)*sobs(2) + sscat(3)*sobs(3)
+  sina   = sscat(1)*tobs(1) + sscat(2)*tobs(2) + sscat(3)*tobs(3)
+  cos2a  = (cosa*cosa - sina*sina) * inv_slen
+  sin2a  = (2.d0*sina*cosa) * inv_slen
+  sq     = src(2)
+  su     = src(3)
+  src(2) =  sq*cos2a + su*sin2a
+  src(3) = -sq*sin2a + su*cos2a
+end subroutine polarization_randomorient_scatsource_ms
+
+
+!-----------------------------------------------------------------------
+!  INITIALIZE / CLEANUP O(1) SCATTERING ANGLE LOOKUP TABLE
+!-----------------------------------------------------------------------
+subroutine pol_init_mu_lut(nmu, mui)
+  implicit none
+  integer, intent(in) :: nmu
+  double precision, intent(in) :: mui(1:nmu)
+  integer :: ibin, j, ierr
+  double precision :: mu_hi
+  !
+  pol_mu_lut_ready       = .false.
+  pol_mu_lut_single_step = .false.
+  pol_mu_lut_nmu         = 0
+  if(nmu.lt.2) return
+  if(allocated(pol_mu_invd)) deallocate(pol_mu_invd)
+  allocate(pol_mu_invd(1:nmu-1), STAT=ierr)
+  if(ierr.ne.0) return
+  do j=1,nmu-1
+     pol_mu_invd(j) = 1.d0 / (mui(j+1) - mui(j))
+  enddo
+  j = 1
+  do ibin=0,pol_lut_nbins
+     mu_hi = min(1.d0, 1.d0 - dble(ibin) / pol_lut_scale + 1.d-12)
+     do while((j.lt.nmu-1).and.(mui(j+1).ge.mu_hi))
+        j = j + 1
+     enddo
+     pol_mu_lut(ibin) = j
+  enddo
+  ! Check if every bin spans at most 1 interval (enables branchless O(1) lookup)
+  pol_mu_lut_single_step = .true.
+  do ibin=0,pol_lut_nbins-1
+     if(pol_mu_lut(ibin+1) - pol_mu_lut(ibin) .gt. 1) then
+        pol_mu_lut_single_step = .false.
+        exit
+     endif
+  enddo
+  if(pol_mu_lut_single_step) then
+     if((nmu - 1) - pol_mu_lut(pol_lut_nbins) .gt. 1) pol_mu_lut_single_step = .false.
+  endif
+  pol_mu_lut_nmu   = nmu
+  pol_mu_lut_ready = .true.
+end subroutine pol_init_mu_lut
+
+
+subroutine pol_cleanup_mu_lut()
+  implicit none
+  if(allocated(pol_mu_invd)) deallocate(pol_mu_invd)
+  pol_mu_lut_ready = .false.
+  pol_mu_lut_nmu   = 0
+end subroutine pol_cleanup_mu_lut
+
+
+!-----------------------------------------------------------------------
+!  BATCH VECTORIZED 2D AXISYMMETRIC POLARIZED SCATTERING SOURCE KERNEL
+!  Fuses all nrdirs azimuthal rotations, uses O(1) LUT + AVX2 geometry,
+!  and accumulates directly into thread-private buffer when available.
+!-----------------------------------------------------------------------
+subroutine polarization_randomorient_scatsource_2daniso(phot,nobs,sobs,   &
+                                   nrdirs,cosp_arr,sinp_arr,nmu,mui,      &
+                                   nspec,dens,zmat,fac_seg,               &
+                                   dst_buf,add_mode,no_z34)
+  implicit none
+  type(photon), intent(in) :: phot
+  integer, intent(in) :: nrdirs, nmu, nspec
+  double precision, intent(in) :: nobs(1:3), sobs(1:3)
+  double precision, intent(in) :: cosp_arr(1:nrdirs), sinp_arr(1:nrdirs)
+  double precision, intent(in) :: mui(1:nmu), dens(1:nspec)
+  double precision, intent(in) :: zmat(1:6,1:nmu,1:nspec), fac_seg
+  logical, intent(in) :: add_mode
+  logical, optional, intent(in) :: no_z34
+  double precision, intent(inout) :: dst_buf(1:4,1:nrdirs)
+  !
+  integer, parameter :: BMAX = 128, NMU_STACK = 256
+  double precision :: mu_b(1:BMAX), c2o_b(1:BMAX), s2o_b(1:BMAX)
+  double precision :: qin_b(1:BMAX), uin_b(1:BMAX), slen_b(1:BMAX), invs_b(1:BMAX)
+  double precision :: eps_b(1:BMAX)
+  double precision :: zc4(1:4,1:NMU_STACK), dzc4(1:4,1:NMU_STACK)
+  double precision :: zc2(1:2,1:NMU_STACK), dzc2(1:2,1:NMU_STACK)
+  double precision :: z4(1:4), z2(1:2)
+  integer :: ibin_b(1:BMAX), jlo_b(1:BMAX)
+  double precision :: nx0, ny0, nz0, sx0, sy0, sz0, tx0, ty0, tz0
+  double precision :: nox, noy, noz, sox, soy, soz, tox, toy, toz
+  double precision :: mu_a, mu_c, mu_d, E0, Q0, U0, V0
+  double precision :: uo_a, uo_c, uo_d, vo_a, vo_c, vo_d
+  double precision :: ua_a, ua_c, ua_d, va_a, va_c, va_d
+  double precision :: ck, sk, uo, vo, ua, va, slen, invs, min_slen
+  double precision :: skx, sky, tkx, tky, ca, sa, c2, s2, mu_v
+  double precision :: eps, eps1, d_sp, d1, d2, w10, w11, w20, w21
+  double precision :: zz11, zz12, zz22, zz33, zz34, zz44
+  double precision :: s1, sq, su, s4, oq, ou, scale_sp1
+  double precision :: nvec(1:3), svec(1:3)
+  double precision :: proj_c(1:15), stokes_c(1:3), colv_c(1:15)
+  integer :: i0, nb, k, id, jlo, ispec, imu
+  integer(c_int) :: ipol_c, iadd_c, zstr_c, sstep_c
+  logical :: pol, use_lut, use_fast_lut, no_z34_eff, use_zcomb
+!GCC$ builtin (acos) attributes simd (notinbranch) if('x86_64')
+  !
+  pol          = (phot%Q.ne.0.d0).or.(phot%U.ne.0.d0).or.(phot%V.ne.0.d0)
+  use_lut      = pol_mu_lut_ready .and. (nmu.eq.pol_mu_lut_nmu)
+  use_fast_lut = use_lut .and. pol_mu_lut_single_step
+  if(nspec.eq.1) then
+     scale_sp1 = fac_seg * dens(1)
+  else
+     scale_sp1 = fac_seg
+  endif
+  E0      = phot%E * scale_sp1
+  Q0      = phot%Q * scale_sp1
+  U0      = phot%U * scale_sp1
+  V0      = phot%V * scale_sp1
+  no_z34_eff = .false.
+  if(present(no_z34)) then
+     no_z34_eff = no_z34 .and. (V0.eq.0.d0)
+  endif
+  use_zcomb = (nspec.gt.1) .and. (nmu.le.NMU_STACK) .and. (nmu.ge.2)
+  !
+  ! Pre-combine multi-species Mueller matrix once per call into L1-resident (z, dz)
+  ! so Pass B2 interpolates all components in a single AVX2/SSE FMA per azimuth.
+  !
+  if(use_zcomb) then
+     if(pol .and. no_z34_eff) then
+        if(nspec.eq.2) then
+           d1 = dens(1); d2 = dens(2)
+           do imu=1,nmu
+              zc4(1:4,imu) = d1*zmat(1:4,imu,1) + d2*zmat(1:4,imu,2)
+           enddo
+        else
+           zc4(1:4,1:nmu) = 0.d0
+           do ispec=1,nspec
+              d_sp = dens(ispec)
+              if(d_sp.le.0.d0) cycle
+              do imu=1,nmu
+                 zc4(1:4,imu) = zc4(1:4,imu) + d_sp*zmat(1:4,imu,ispec)
+              enddo
+           enddo
+        endif
+        do imu=1,nmu-1
+           dzc4(1:4,imu) = zc4(1:4,imu+1) - zc4(1:4,imu)
+        enddo
+     elseif(.not.pol) then
+        if(nspec.eq.2) then
+           d1 = dens(1)*E0; d2 = dens(2)*E0
+           do imu=1,nmu
+              zc2(1:2,imu) = d1*zmat(1:2,imu,1) + d2*zmat(1:2,imu,2)
+           enddo
+        else
+           zc2(1:2,1:nmu) = 0.d0
+           do ispec=1,nspec
+              d_sp = dens(ispec)*E0
+              if(d_sp.le.0.d0) cycle
+              do imu=1,nmu
+                 zc2(1:2,imu) = zc2(1:2,imu) + d_sp*zmat(1:2,imu,ispec)
+              enddo
+           enddo
+        endif
+        do imu=1,nmu-1
+           dzc2(1:2,imu) = zc2(1:2,imu+1) - zc2(1:2,imu)
+        enddo
+     endif
+  endif
+  !
+  nx0 = phot%n(1); ny0 = phot%n(2); nz0 = phot%n(3)
+  nox = nobs(1);   noy = nobs(2);   noz = nobs(3)
+  sox = sobs(1);   soy = sobs(2);   soz = sobs(3)
+  tox = soy*noz - soz*noy
+  toy = soz*nox - sox*noz
+  toz = sox*noy - soy*nox
+  !
+  ! Scalar triple-product projections along azimuthal rotation R_k(v):
+  !   mu = R_k(n0) . nobs
+  !   uo = (R_k(n0) x nobs) . sobs = -R_k(n0) . tobs
+  !   vo = (R_k(n0) x nobs) . tobs = +R_k(n0) . sobs
+  !   ua = (R_k(n0) x nobs) . R_k(s0) = -R_k(t0) . nobs
+  !   va = (R_k(n0) x nobs) . R_k(t0) = +R_k(s0) . nobs
+  !   |ss|^2 = uo^2 + vo^2  => cos(2a), sin(2a) require ZERO sqrt()!
+  !
+  mu_a = nx0*nox + ny0*noy
+  mu_c = nx0*noy - ny0*nox
+  mu_d = nz0*noz
+  uo_a = -(nx0*tox + ny0*toy)
+  uo_c = -(nx0*toy - ny0*tox)
+  uo_d = -nz0*toz
+  vo_a = nx0*sox + ny0*soy
+  vo_c = nx0*soy - ny0*sox
+  vo_d = nz0*soz
+  !
+  if(pol) then
+     sx0 = phot%s(1); sy0 = phot%s(2); sz0 = phot%s(3)
+     tx0 = ny0*sz0 - nz0*sy0
+     ty0 = nz0*sx0 - nx0*sz0
+     tz0 = nx0*sy0 - ny0*sx0
+     ua_a = -(tx0*nox + ty0*noy)
+     ua_c = -(tx0*noy - ty0*nox)
+     ua_d = -tz0*noz
+     va_a = sx0*nox + sy0*noy
+     va_c = sx0*noy - sy0*nox
+     va_d = sz0*noz
+  else
+     sx0 = 0.d0; sy0 = 0.d0; sz0 = 0.d0
+     tx0 = 0.d0; ty0 = 0.d0; tz0 = 0.d0
+     ua_a = 0.d0; ua_c = 0.d0; ua_d = 0.d0
+     va_a = 0.d0; va_c = 0.d0; va_d = 0.d0
+  endif
+  !
+  ! Zero-buffer fused AVX2 path for the common 2D anisotropic cases
+  !
+  if(use_lut .and. (((.not.pol).and.(use_zcomb.or.(nspec.eq.1))).or. &
+                    (pol.and.no_z34_eff.and.(use_zcomb.or.(nspec.eq.1))))) then
+     proj_c(1)  = mu_a; proj_c(2)  = mu_c; proj_c(3)  = mu_d
+     proj_c(4)  = uo_a; proj_c(5)  = uo_c; proj_c(6)  = uo_d
+     proj_c(7)  = vo_a; proj_c(8)  = vo_c; proj_c(9)  = vo_d
+     proj_c(10) = ua_a; proj_c(11) = ua_c; proj_c(12) = ua_d
+     proj_c(13) = va_a; proj_c(14) = va_c; proj_c(15) = va_d
+     stokes_c(1) = E0; stokes_c(2) = Q0; stokes_c(3) = U0
+     colv_c(1)  = nx0; colv_c(2)  = ny0; colv_c(3)  = nz0
+     colv_c(4)  = sx0; colv_c(5)  = sy0; colv_c(6)  = sz0
+     colv_c(7)  = tx0; colv_c(8)  = ty0; colv_c(9)  = tz0
+     colv_c(10) = sox; colv_c(11) = soy; colv_c(12) = soz
+     colv_c(13) = tox; colv_c(14) = toy; colv_c(15) = toz
+     ipol_c  = merge(1_c_int, 0_c_int, pol)
+     iadd_c  = merge(1_c_int, 0_c_int, add_mode)
+     sstep_c = merge(1_c_int, 0_c_int, use_fast_lut)
+     if(pol) then
+        if(use_zcomb) then
+           zstr_c = 4_c_int
+           call radmc_pol2d_accum_avx2(nrdirs,nmu,ipol_c,iadd_c,zstr_c,sstep_c, &
+                cosp_arr,sinp_arr,proj_c,stokes_c,colv_c,pol_mu_lut(0),mui,     &
+                pol_mu_invd,zc4,dzc4,dst_buf)
+        else
+           zstr_c = 6_c_int
+           call radmc_pol2d_accum_avx2(nrdirs,nmu,ipol_c,iadd_c,zstr_c,sstep_c, &
+                cosp_arr,sinp_arr,proj_c,stokes_c,colv_c,pol_mu_lut(0),mui,     &
+                pol_mu_invd,zmat(:,:,1),zmat(:,:,1),dst_buf)
+        endif
+     else
+        if(use_zcomb) then
+           zstr_c = 2_c_int
+           call radmc_pol2d_accum_avx2(nrdirs,nmu,ipol_c,iadd_c,zstr_c,sstep_c, &
+                cosp_arr,sinp_arr,proj_c,stokes_c,colv_c,pol_mu_lut(0),mui,     &
+                pol_mu_invd,zc2,dzc2,dst_buf)
+        else
+           zstr_c = 6_c_int
+           call radmc_pol2d_accum_avx2(nrdirs,nmu,ipol_c,iadd_c,zstr_c,sstep_c, &
+                cosp_arr,sinp_arr,proj_c,stokes_c,colv_c,pol_mu_lut(0),mui,     &
+                pol_mu_invd,zmat(:,:,1),zmat(:,:,1),dst_buf)
+        endif
+     endif
+     return
+  endif
+  !
+  do i0=1,nrdirs,BMAX
+     nb = min(BMAX, nrdirs - i0 + 1)
+     min_slen = 1.d0
+     !
+     ! Pass A1: sqrt-free AVX2 azimuthal projections (split from A2 to avoid YMM spills)
+     !
+     !$OMP SIMD PRIVATE(k,id,ck,sk,mu_v,uo,vo,slen,invs) &
+     !$OMP& REDUCTION(min:min_slen)
+     do k=1,nb
+        id   = i0 + k - 1
+        ck   = cosp_arr(id)
+        sk   = sinp_arr(id)
+        mu_v = max(-1.d0, min(1.d0, mu_a*ck + mu_c*sk + mu_d))
+        mu_b(k)   = mu_v
+        ibin_b(k) = min(pol_lut_nbins, max(0, int((1.d0 - mu_v) * pol_lut_scale)))
+        uo   = uo_a*ck + uo_c*sk + uo_d
+        vo   = vo_a*ck + vo_c*sk + vo_d
+        slen = uo*uo + vo*vo
+        slen_b(k) = slen
+        min_slen  = min(min_slen, slen)
+        invs      = 1.d0 / max(slen, 1.d-30)
+        invs_b(k) = invs
+        c2o_b(k)  = (uo*uo - vo*vo) * invs
+        s2o_b(k)  = (2.d0*uo*vo) * invs
+     enddo
+     !
+     ! Pass A2: incoming Stokes rotation (division-free, zero YMM spills)
+     !
+     if(pol) then
+        !$OMP SIMD PRIVATE(k,id,ck,sk,ua,va,invs,c2,s2)
+        do k=1,nb
+           id   = i0 + k - 1
+           ck   = cosp_arr(id)
+           sk   = sinp_arr(id)
+           ua   = ua_a*ck + ua_c*sk + ua_d
+           va   = va_a*ck + va_c*sk + va_d
+           invs = invs_b(k)
+           c2   = (ua*ua - va*va) * invs
+           s2   = (2.d0*ua*va) * invs
+           qin_b(k) =  Q0*c2 + U0*s2
+           uin_b(k) = -Q0*s2 + U0*c2
+        enddo
+     endif
+     !
+     ! Rare collinear fixup (slen < 1d-14)
+     !
+     if(min_slen.lt.1.d-14) then
+        do k=1,nb
+           if(slen_b(k).lt.1.d-14) then
+              id = i0 + k - 1
+              ck = cosp_arr(id)
+              sk = sinp_arr(id)
+              nvec(1) = nx0*ck - ny0*sk
+              nvec(2) = nx0*sk + ny0*ck
+              nvec(3) = nz0
+              call polarization_make_s_vector(nvec, svec)
+              if(pol) then
+                 skx = sx0*ck - sy0*sk
+                 sky = sx0*sk + sy0*ck
+                 tkx = tx0*ck - ty0*sk
+                 tky = tx0*sk + ty0*ck
+                 ca  = svec(1)*skx + svec(2)*sky + svec(3)*sz0
+                 sa  = svec(1)*tkx + svec(2)*tky + svec(3)*tz0
+                 c2  = ca*ca - sa*sa
+                 s2  = 2.d0*sa*ca
+                 qin_b(k) =  Q0*c2 + U0*s2
+                 uin_b(k) = -Q0*s2 + U0*c2
+              endif
+              ca = svec(1)*sox + svec(2)*soy + svec(3)*soz
+              sa = svec(1)*tox + svec(2)*toy + svec(3)*toz
+              c2o_b(k) = ca*ca - sa*sa
+              s2o_b(k) = 2.d0*sa*ca
+           endif
+        enddo
+     endif
+     !
+     ! Pass B1: Resolve scattering-angle index jlo_b(1:nb) and weight eps_b(1:nb)
+     !
+     if(use_fast_lut) then
+        do k=1,nb
+           mu_v = mu_b(k)
+           jlo  = pol_mu_lut(ibin_b(k))
+           jlo  = merge(jlo + 1, jlo, (jlo.lt.nmu-1).and.(mu_v.lt.mui(jlo+1)))
+           jlo_b(k) = jlo
+           eps_b(k) = max(0.d0, min(1.d0, (mu_v - mui(jlo)) * pol_mu_invd(jlo)))
+        enddo
+     elseif(use_lut) then
+        do k=1,nb
+           mu_v = mu_b(k)
+           jlo  = pol_mu_lut(ibin_b(k))
+           do while((jlo.lt.nmu-1).and.(mu_v.lt.mui(jlo+1)))
+              jlo = jlo + 1
+           enddo
+           jlo_b(k) = jlo
+           eps_b(k) = max(0.d0, min(1.d0, (mu_v - mui(jlo)) * pol_mu_invd(jlo)))
+        enddo
+     else
+        do k=1,nb
+           mu_v = mu_b(k)
+           call hunt(mui,nmu,mu_v,jlo)
+           if(jlo.lt.1) jlo = 1
+           if(jlo.ge.nmu) jlo = nmu - 1
+           jlo_b(k) = jlo
+           eps_b(k) = max(0.d0, min(1.d0, (mu_v - mui(jlo)) / (mui(jlo+1) - mui(jlo))))
+        enddo
+     endif
+     !
+     ! Pass B2: Branch-free Z-matrix interpolation and direct Stokes accumulation
+     !
+     if(pol) then
+        if(no_z34_eff .and. use_zcomb) then
+           ! 4-element AVX2 path using pre-combined multi-species (zc4, dzc4); s4==0 identically
+           if(add_mode) then
+              do k=1,nb
+                 id  = i0 + k - 1
+                 jlo = jlo_b(k)
+                 eps = eps_b(k)
+                 z4(1:4) = zc4(1:4,jlo) + eps * dzc4(1:4,jlo)
+                 s1 = z4(1)*E0 + z4(2)*qin_b(k)
+                 sq = z4(2)*E0 + z4(3)*qin_b(k)
+                 su = z4(4)*uin_b(k)
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + ( sq*c2o_b(k) + su*s2o_b(k))
+                 dst_buf(3,id) = dst_buf(3,id) + (-sq*s2o_b(k) + su*c2o_b(k))
+              enddo
+           else
+              do k=1,nb
+                 id  = i0 + k - 1
+                 jlo = jlo_b(k)
+                 eps = eps_b(k)
+                 z4(1:4) = zc4(1:4,jlo) + eps * dzc4(1:4,jlo)
+                 s1 = z4(1)*E0 + z4(2)*qin_b(k)
+                 sq = z4(2)*E0 + z4(3)*qin_b(k)
+                 su = z4(4)*uin_b(k)
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k) + su*s2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k) + su*c2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              enddo
+           endif
+        elseif(no_z34_eff .and. (nspec.eq.1)) then
+           ! Single-species 4-element AVX2 path; s4==0 identically
+           if(add_mode) then
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 z4(1:4) = eps1*zmat(1:4,jlo,1) + eps*zmat(1:4,jlo+1,1)
+                 s1 = z4(1)*E0 + z4(2)*qin_b(k)
+                 sq = z4(2)*E0 + z4(3)*qin_b(k)
+                 su = z4(4)*uin_b(k)
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + ( sq*c2o_b(k) + su*s2o_b(k))
+                 dst_buf(3,id) = dst_buf(3,id) + (-sq*s2o_b(k) + su*c2o_b(k))
+              enddo
+           else
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 z4(1:4) = eps1*zmat(1:4,jlo,1) + eps*zmat(1:4,jlo+1,1)
+                 s1 = z4(1)*E0 + z4(2)*qin_b(k)
+                 sq = z4(2)*E0 + z4(3)*qin_b(k)
+                 su = z4(4)*uin_b(k)
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k) + su*s2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k) + su*c2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              enddo
+           endif
+        elseif(nspec.eq.1) then
+           if(add_mode) then
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 zz11 = eps1*zmat(1,jlo,1) + eps*zmat(1,jlo+1,1)
+                 zz12 = eps1*zmat(2,jlo,1) + eps*zmat(2,jlo+1,1)
+                 zz22 = eps1*zmat(3,jlo,1) + eps*zmat(3,jlo+1,1)
+                 zz33 = eps1*zmat(4,jlo,1) + eps*zmat(4,jlo+1,1)
+                 zz34 = eps1*zmat(5,jlo,1) + eps*zmat(5,jlo+1,1)
+                 zz44 = eps1*zmat(6,jlo,1) + eps*zmat(6,jlo+1,1)
+                 s1 =  zz11*E0 + zz12*qin_b(k)
+                 sq =  zz12*E0 + zz22*qin_b(k)
+                 su =  zz33*uin_b(k) + zz34*V0
+                 s4 = -zz34*uin_b(k) + zz44*V0
+                 oq =  sq*c2o_b(k) + su*s2o_b(k)
+                 ou = -sq*s2o_b(k) + su*c2o_b(k)
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + oq
+                 dst_buf(3,id) = dst_buf(3,id) + ou
+                 dst_buf(4,id) = dst_buf(4,id) + s4
+              enddo
+           else
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 zz11 = eps1*zmat(1,jlo,1) + eps*zmat(1,jlo+1,1)
+                 zz12 = eps1*zmat(2,jlo,1) + eps*zmat(2,jlo+1,1)
+                 zz22 = eps1*zmat(3,jlo,1) + eps*zmat(3,jlo+1,1)
+                 zz33 = eps1*zmat(4,jlo,1) + eps*zmat(4,jlo+1,1)
+                 zz34 = eps1*zmat(5,jlo,1) + eps*zmat(5,jlo+1,1)
+                 zz44 = eps1*zmat(6,jlo,1) + eps*zmat(6,jlo+1,1)
+                 s1 =  zz11*E0 + zz12*qin_b(k)
+                 sq =  zz12*E0 + zz22*qin_b(k)
+                 su =  zz33*uin_b(k) + zz34*V0
+                 s4 = -zz34*uin_b(k) + zz44*V0
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k) + su*s2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k) + su*c2o_b(k)
+                 dst_buf(4,id) = s4
+              enddo
+           endif
+        elseif(nspec.eq.2) then
+           d1 = dens(1); d2 = dens(2)
+           if(add_mode) then
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 w10 = d1*eps1; w11 = d1*eps; w20 = d2*eps1; w21 = d2*eps
+                 zz11 = w10*zmat(1,jlo,1) + w11*zmat(1,jlo+1,1) + w20*zmat(1,jlo,2) + w21*zmat(1,jlo+1,2)
+                 zz12 = w10*zmat(2,jlo,1) + w11*zmat(2,jlo+1,1) + w20*zmat(2,jlo,2) + w21*zmat(2,jlo+1,2)
+                 zz22 = w10*zmat(3,jlo,1) + w11*zmat(3,jlo+1,1) + w20*zmat(3,jlo,2) + w21*zmat(3,jlo+1,2)
+                 zz33 = w10*zmat(4,jlo,1) + w11*zmat(4,jlo+1,1) + w20*zmat(4,jlo,2) + w21*zmat(4,jlo+1,2)
+                 zz34 = w10*zmat(5,jlo,1) + w11*zmat(5,jlo+1,1) + w20*zmat(5,jlo,2) + w21*zmat(5,jlo+1,2)
+                 zz44 = w10*zmat(6,jlo,1) + w11*zmat(6,jlo+1,1) + w20*zmat(6,jlo,2) + w21*zmat(6,jlo+1,2)
+                 s1 =  zz11*E0 + zz12*qin_b(k)
+                 sq =  zz12*E0 + zz22*qin_b(k)
+                 su =  zz33*uin_b(k) + zz34*V0
+                 s4 = -zz34*uin_b(k) + zz44*V0
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + ( sq*c2o_b(k) + su*s2o_b(k))
+                 dst_buf(3,id) = dst_buf(3,id) + (-sq*s2o_b(k) + su*c2o_b(k))
+                 dst_buf(4,id) = dst_buf(4,id) + s4
+              enddo
+           else
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 w10 = d1*eps1; w11 = d1*eps; w20 = d2*eps1; w21 = d2*eps
+                 zz11 = w10*zmat(1,jlo,1) + w11*zmat(1,jlo+1,1) + w20*zmat(1,jlo,2) + w21*zmat(1,jlo+1,2)
+                 zz12 = w10*zmat(2,jlo,1) + w11*zmat(2,jlo+1,1) + w20*zmat(2,jlo,2) + w21*zmat(2,jlo+1,2)
+                 zz22 = w10*zmat(3,jlo,1) + w11*zmat(3,jlo+1,1) + w20*zmat(3,jlo,2) + w21*zmat(3,jlo+1,2)
+                 zz33 = w10*zmat(4,jlo,1) + w11*zmat(4,jlo+1,1) + w20*zmat(4,jlo,2) + w21*zmat(4,jlo+1,2)
+                 zz34 = w10*zmat(5,jlo,1) + w11*zmat(5,jlo+1,1) + w20*zmat(5,jlo,2) + w21*zmat(5,jlo+1,2)
+                 zz44 = w10*zmat(6,jlo,1) + w11*zmat(6,jlo+1,1) + w20*zmat(6,jlo,2) + w21*zmat(6,jlo+1,2)
+                 s1 =  zz11*E0 + zz12*qin_b(k)
+                 sq =  zz12*E0 + zz22*qin_b(k)
+                 su =  zz33*uin_b(k) + zz34*V0
+                 s4 = -zz34*uin_b(k) + zz44*V0
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k) + su*s2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k) + su*c2o_b(k)
+                 dst_buf(4,id) = s4
+              enddo
+           endif
+        else
+           do k=1,nb
+              id   = i0 + k - 1
+              jlo  = jlo_b(k)
+              eps  = eps_b(k)
+              eps1 = 1.d0 - eps
+              zz11 = 0.d0; zz12 = 0.d0; zz22 = 0.d0
+              zz33 = 0.d0; zz34 = 0.d0; zz44 = 0.d0
+              do ispec=1,nspec
+                 d_sp = dens(ispec)
+                 if(d_sp.le.0.d0) cycle
+                 zz11 = zz11 + d_sp*(eps1*zmat(1,jlo,ispec) + eps*zmat(1,jlo+1,ispec))
+                 zz12 = zz12 + d_sp*(eps1*zmat(2,jlo,ispec) + eps*zmat(2,jlo+1,ispec))
+                 zz22 = zz22 + d_sp*(eps1*zmat(3,jlo,ispec) + eps*zmat(3,jlo+1,ispec))
+                 zz33 = zz33 + d_sp*(eps1*zmat(4,jlo,ispec) + eps*zmat(4,jlo+1,ispec))
+                 zz34 = zz34 + d_sp*(eps1*zmat(5,jlo,ispec) + eps*zmat(5,jlo+1,ispec))
+                 zz44 = zz44 + d_sp*(eps1*zmat(6,jlo,ispec) + eps*zmat(6,jlo+1,ispec))
+              enddo
+              s1 =  zz11*E0 + zz12*qin_b(k)
+              sq =  zz12*E0 + zz22*qin_b(k)
+              su =  zz33*uin_b(k) + zz34*V0
+              s4 = -zz34*uin_b(k) + zz44*V0
+              oq =  sq*c2o_b(k) + su*s2o_b(k)
+              ou = -sq*s2o_b(k) + su*c2o_b(k)
+              if(add_mode) then
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + oq
+                 dst_buf(3,id) = dst_buf(3,id) + ou
+                 dst_buf(4,id) = dst_buf(4,id) + s4
+              else
+                 dst_buf(1,id) = s1; dst_buf(2,id) = oq
+                 dst_buf(3,id) = ou; dst_buf(4,id) = s4
+              endif
+           enddo
+        endif
+     else
+        ! Unpolarized incoming photon: only zz11, zz12 needed; su=s4=0
+        if(use_zcomb) then
+           if(add_mode) then
+              do k=1,nb
+                 id  = i0 + k - 1
+                 jlo = jlo_b(k)
+                 eps = eps_b(k)
+                 z2(1:2) = zc2(1:2,jlo) + eps * dzc2(1:2,jlo)
+                 dst_buf(1,id) = dst_buf(1,id) + z2(1)
+                 dst_buf(2,id) = dst_buf(2,id) + z2(2)*c2o_b(k)
+                 dst_buf(3,id) = dst_buf(3,id) - z2(2)*s2o_b(k)
+              enddo
+           else
+              do k=1,nb
+                 id  = i0 + k - 1
+                 jlo = jlo_b(k)
+                 eps = eps_b(k)
+                 z2(1:2) = zc2(1:2,jlo) + eps * dzc2(1:2,jlo)
+                 dst_buf(1,id) = z2(1)
+                 dst_buf(2,id) =  z2(2)*c2o_b(k)
+                 dst_buf(3,id) = -z2(2)*s2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              enddo
+           endif
+        elseif(nspec.eq.1) then
+           if(add_mode) then
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 s1 = (eps1*zmat(1,jlo,1) + eps*zmat(1,jlo+1,1)) * E0
+                 sq = (eps1*zmat(2,jlo,1) + eps*zmat(2,jlo+1,1)) * E0
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + sq*c2o_b(k)
+                 dst_buf(3,id) = dst_buf(3,id) - sq*s2o_b(k)
+              enddo
+           else
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 s1 = (eps1*zmat(1,jlo,1) + eps*zmat(1,jlo+1,1)) * E0
+                 sq = (eps1*zmat(2,jlo,1) + eps*zmat(2,jlo+1,1)) * E0
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              enddo
+           endif
+        elseif(nspec.eq.2) then
+           d1 = dens(1)*E0; d2 = dens(2)*E0
+           if(add_mode) then
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 w10 = d1*eps1; w11 = d1*eps; w20 = d2*eps1; w21 = d2*eps
+                 s1 = w10*zmat(1,jlo,1) + w11*zmat(1,jlo+1,1) + w20*zmat(1,jlo,2) + w21*zmat(1,jlo+1,2)
+                 sq = w10*zmat(2,jlo,1) + w11*zmat(2,jlo+1,1) + w20*zmat(2,jlo,2) + w21*zmat(2,jlo+1,2)
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + sq*c2o_b(k)
+                 dst_buf(3,id) = dst_buf(3,id) - sq*s2o_b(k)
+              enddo
+           else
+              do k=1,nb
+                 id   = i0 + k - 1
+                 jlo  = jlo_b(k)
+                 eps  = eps_b(k)
+                 eps1 = 1.d0 - eps
+                 w10 = d1*eps1; w11 = d1*eps; w20 = d2*eps1; w21 = d2*eps
+                 s1 = w10*zmat(1,jlo,1) + w11*zmat(1,jlo+1,1) + w20*zmat(1,jlo,2) + w21*zmat(1,jlo+1,2)
+                 sq = w10*zmat(2,jlo,1) + w11*zmat(2,jlo+1,1) + w20*zmat(2,jlo,2) + w21*zmat(2,jlo+1,2)
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              enddo
+           endif
+        else
+           do k=1,nb
+              id   = i0 + k - 1
+              jlo  = jlo_b(k)
+              eps  = eps_b(k)
+              eps1 = 1.d0 - eps
+              zz11 = 0.d0; zz12 = 0.d0
+              do ispec=1,nspec
+                 d_sp = dens(ispec)
+                 if(d_sp.le.0.d0) cycle
+                 zz11 = zz11 + d_sp*(eps1*zmat(1,jlo,ispec) + eps*zmat(1,jlo+1,ispec))
+                 zz12 = zz12 + d_sp*(eps1*zmat(2,jlo,ispec) + eps*zmat(2,jlo+1,ispec))
+              enddo
+              s1 = zz11 * E0
+              sq = zz12 * E0
+              if(add_mode) then
+                 dst_buf(1,id) = dst_buf(1,id) + s1
+                 dst_buf(2,id) = dst_buf(2,id) + sq*c2o_b(k)
+                 dst_buf(3,id) = dst_buf(3,id) - sq*s2o_b(k)
+              else
+                 dst_buf(1,id) = s1
+                 dst_buf(2,id) =  sq*c2o_b(k)
+                 dst_buf(3,id) = -sq*s2o_b(k)
+                 dst_buf(4,id) = 0.d0
+              endif
+           enddo
+        endif
+     endif
+  enddo
+end subroutine polarization_randomorient_scatsource_2daniso
+
+
 !-----------------------------------------------------------------------
 !              ROTATE VECTOR (V1,V2,V3) AROUND VECTOR (S1,S2,S3)
 !                NOTE: BOTH VECTORS MUST BE UNIT VECTORS!
@@ -1411,45 +2205,31 @@ end subroutine polarization_make_s_vector
 !            VERSION OF THE NUMERICAL RECIPES HUNT() ROUTINE
 !-----------------------------------------------------------------------
 subroutine hunt2(a1,a2,x1,x2,n,x,jlo)
-  integer :: jlo,n
-  doubleprecision :: x,x1(n),x2(n),a1,a2
-  integer :: inc,jhi,jm
-  logical :: ascnd
-  ascnd=(a1*x1(n)+a2*x2(n).gt.a1*x1(1)+a2*x2(1))
-  if(jlo.le.0.or.jlo.gt.n)then
-     jlo=0
-     jhi=n+1
-     goto 3
-  endif
-  inc=1
-  if(x.ge.a1*x1(jlo)+a2*x2(jlo).eqv.ascnd)then
-1    jhi=jlo+inc
-     if(jhi.gt.n)then
-        jhi=n+1
-     else if(x.ge.a1*x1(jhi)+a2*x2(jhi).eqv.ascnd)then
-        jlo=jhi
-        inc=inc+inc
-        goto 1
-     endif
+  integer, intent(in) :: n
+  integer, intent(out) :: jlo
+  doubleprecision, intent(in) :: x,x1(n),x2(n),a1,a2
+  integer :: jhi,jm
+  jlo = 0
+  jhi = n + 1
+  if(a1*x1(n)+a2*x2(n).gt.a1*x1(1)+a2*x2(1)) then
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.gt.a1*x1(jm)+a2*x2(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   else
-     jhi=jlo
-2    jlo=jhi-inc
-     if(jlo.lt.1)then
-        jlo=0
-     else if(x.lt.a1*x1(jlo)+a2*x2(jlo).eqv.ascnd)then
-        jhi=jlo
-        inc=inc+inc
-        goto 2
-     endif
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.le.a1*x1(jm)+a2*x2(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   endif
-3 if(jhi-jlo.eq.1)return
-  jm=(jhi+jlo)/2
-  if(x.gt.a1*x1(jm)+a2*x2(jm).eqv.ascnd)then
-     jlo=jm
-  else
-     jhi=jm
-  endif
-  goto 3
 END SUBROUTINE hunt2
 
 
@@ -1457,45 +2237,31 @@ END SUBROUTINE hunt2
 !            VERSION OF THE NUMERICAL RECIPES HUNT() ROUTINE
 !-----------------------------------------------------------------------
 subroutine hunt3(a1,a2,a3,x1,x2,x3,n,x,jlo)
-  integer :: jlo,n
-  doubleprecision :: x,x1(n),x2(n),x3(n),a1,a2,a3
-  integer :: inc,jhi,jm
-  logical :: ascnd
-  ascnd=(a1*x1(n)+a2*x2(n)+a3*x3(n).gt.a1*x1(1)+a2*x2(1)+a3*x3(1))
-  if(jlo.le.0.or.jlo.gt.n)then
-     jlo=0
-     jhi=n+1
-     goto 3
-  endif
-  inc=1
-  if(x.ge.a1*x1(jlo)+a2*x2(jlo)+a3*x3(jlo).eqv.ascnd)then
-1    jhi=jlo+inc
-     if(jhi.gt.n)then
-        jhi=n+1
-     else if(x.ge.a1*x1(jhi)+a2*x2(jhi)+a3*x3(jhi).eqv.ascnd)then
-        jlo=jhi
-        inc=inc+inc
-        goto 1
-     endif
+  integer, intent(in) :: n
+  integer, intent(out) :: jlo
+  doubleprecision, intent(in) :: x,x1(n),x2(n),x3(n),a1,a2,a3
+  integer :: jhi,jm
+  jlo = 0
+  jhi = n + 1
+  if(a1*x1(n)+a2*x2(n)+a3*x3(n).gt.a1*x1(1)+a2*x2(1)+a3*x3(1)) then
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.gt.a1*x1(jm)+a2*x2(jm)+a3*x3(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   else
-     jhi=jlo
-2    jlo=jhi-inc
-     if(jlo.lt.1)then
-        jlo=0
-     else if(x.lt.a1*x1(jlo)+a2*x2(jlo)+a3*x3(jlo).eqv.ascnd)then
-        jhi=jlo
-        inc=inc+inc
-        goto 2
-     endif
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.le.a1*x1(jm)+a2*x2(jm)+a3*x3(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   endif
-3 if(jhi-jlo.eq.1)return
-  jm=(jhi+jlo)/2
-  if(x.gt.a1*x1(jm)+a2*x2(jm)+a3*x3(jm).eqv.ascnd)then
-     jlo=jm
-  else
-     jhi=jm
-  endif
-  goto 3
 END SUBROUTINE hunt3
 
 
@@ -1728,6 +2494,7 @@ subroutine read_grainaligndir_field(action)
            grainalign_dir(2,index) = grainalign_dir(2,index) / dummy
            grainalign_dir(3,index) = grainalign_dir(3,index) / dummy
         enddo
+        call polarization_build_grainalign_basis()
         return
      endif
   endif
@@ -1891,8 +2658,39 @@ subroutine read_grainaligndir_field(action)
      endif
      grainalign_eff(index) = dummy
   enddo
+  call polarization_build_grainalign_basis()
   !
 end subroutine read_grainaligndir_field
+
+
+!-----------------------------------------------------------------------
+!     PRECOMPUTE PER-CELL ORTHONORMAL BASIS (e1, e2) FOR ALIGNED GRAINS
+!-----------------------------------------------------------------------
+subroutine polarization_build_grainalign_basis()
+  implicit none
+  integer :: icell,index,nmax,ierr
+  double precision :: a(1:3),e1(1:3)
+  if(.not.allocated(grainalign_dir)) return
+  nmax = size(grainalign_dir,2)
+  if(allocated(grainalign_e1)) deallocate(grainalign_e1)
+  if(allocated(grainalign_e2)) deallocate(grainalign_e2)
+  allocate(grainalign_e1(1:3,1:nmax),grainalign_e2(1:3,1:nmax),STAT=ierr)
+  if(ierr.ne.0) return
+  grainalign_e1(:,:) = 0.d0
+  grainalign_e2(:,:) = 0.d0
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(icell,index,a,e1) SCHEDULE(STATIC)
+  do icell=1,nrcells
+     index = cellindex(icell)
+     if((index.lt.1).or.(index.gt.nmax)) cycle
+     a(1:3) = grainalign_dir(1:3,index)
+     call polarization_make_s_vector(a,e1)
+     grainalign_e1(1:3,index) = e1(1:3)
+     grainalign_e2(1,index)   = a(2)*e1(3) - a(3)*e1(2)
+     grainalign_e2(2,index)   = a(3)*e1(1) - a(1)*e1(3)
+     grainalign_e2(3,index)   = a(1)*e1(2) - a(2)*e1(1)
+  enddo
+  !$OMP END PARALLEL DO
+end subroutine polarization_build_grainalign_basis
 
 
 !-----------------------------------------------------------------------
@@ -1902,17 +2700,19 @@ end subroutine read_grainaligndir_field
 ! emission from aligned grains.
 !-----------------------------------------------------------------------
 subroutine polarization_random_aligned_thermemis(phot,nmu,mui, &
-                         orth,para,opcumul,aligndir,aligneff)
+                         orth,para,opcumul,aligndir,aligneff,e1_in,e2_in)
   implicit none
   type(photon) :: phot
   integer :: nmu,imu
   double precision :: mui(1:nmu),aligndir(1:3),aligneff
   double precision :: orth(1:nmu),para(1:nmu),opcumul(1:nmu)
-  double precision :: mu,eps,phi,perp(1:3),or,pa,rn,dummy
-  !###################################
-  dummy = aligndir(1)**2+aligndir(2)**2+aligndir(3)**2
-  if(abs(dummy-1.d0).gt.1d-5) stop 4007
-  !###################################
+  double precision, optional, intent(in) :: e1_in(1:3),e2_in(1:3)
+  double precision :: mu,eps,phi,perp(1:3),or,pa,rn,dummy,cphi,sphi
+  !
+  if(.not.present(e1_in)) then
+     dummy = aligndir(1)**2+aligndir(2)**2+aligndir(3)**2
+     if(abs(dummy-1.d0).gt.1d-5) stop 4007
+  endif
   !
   ! Find out at which theta this photon is emitted
   !
@@ -1934,60 +2734,34 @@ subroutine polarization_random_aligned_thermemis(phot,nmu,mui, &
   !
   phi = ran2(iseed) * twopi
   !
-  ! Create the direction
+  ! Create the direction using cached orthonormal basis (e1, e2) when available
   !
-  ! ...first create an arbitrary unit vector perpendicular 
-  !    to the alignment direction. We can use the subroutine
-  !    for creating an S-vector.
-  !
-  call polarization_make_s_vector(aligndir,perp)
-  !
-  ! ...now rotate randomly (0..2*pi) around alignment direction
-  !
-  call polarization_rotateunitvector(perp,aligndir,phi)
+  if(present(e1_in).and.present(e2_in)) then
+     cphi = cos(phi)
+     sphi = sin(phi)
+     perp(1) = cphi * e1_in(1) + sphi * e2_in(1)
+     perp(2) = cphi * e1_in(2) + sphi * e2_in(2)
+     perp(3) = cphi * e1_in(3) + sphi * e2_in(3)
+  else
+     call polarization_make_s_vector(aligndir,perp)
+     call polarization_rotateunitvector(perp,aligndir,phi)
+  endif
   !
   ! ...then create the direction vector using these two unit vectors
   !
-  phot%n(:) = mu * aligndir(:) + sqrt(1.d0-mu*mu) * perp(:)
-  !
-  !#####################################
-  dummy = sqrt(phot%n(1)**2+phot%n(2)**2+phot%n(3)**2)
-  if(abs(dummy-1.d0).gt.1d-5) stop 8291
-  !#####################################
-  !
-  ! Create an appropriate S-vector: this should lie in the
-  ! plane spanned between the phot%n direction vector and
-  ! the aligndir vector. Use a kind of Gram-Schmidt process
-  ! for this.
-  !
-  dummy = phot%n(1)*aligndir(1) + phot%n(2)*aligndir(2) + phot%n(3)*aligndir(3) 
-  phot%s(:) = aligndir(:) - dummy*phot%n(:)
-  dummy = sqrt(phot%s(1)*phot%s(1) + phot%s(2)*phot%s(2) + phot%s(3)*phot%s(3))
+  dummy = sqrt(max(0.d0, 1.d0-mu*mu))
+  phot%n(:) = mu * aligndir(:) + dummy * perp(:)
   if(dummy.gt.1d-5) then
-     !
-     ! Normalize the S-vector
-     !
-     phot%s(:) = phot%s(:) / dummy
+     phot%s(:) = dummy * aligndir(:) - mu * perp(:)
   else
-     !
-     ! The photon emission direction lies so close to the alignment
-     ! direction that we assume it to be unpolarized
-     !
      call polarization_make_s_vector(phot%n,phot%s)
   endif
-  !
-  ! Now create the polarization state, normalized to 1.
-  ! Since the mu-dependence is already taken care of,
-  ! the orth and para must be normelized to 1.
-  !
   or     = (1.d0-eps) * orth(imu) + eps * orth(imu+1)
   pa     = (1.d0-eps) * para(imu) + eps * para(imu+1)
   dummy  = or + pa
   if(dummy.le.0.d0) stop 3003
-  or     = or / dummy
-  pa     = pa / dummy
   phot%E = 1.d0
-  phot%Q = aligneff * ( or - pa )
+  phot%Q = aligneff * ( or - pa ) / dummy
   phot%U = 0.d0
   phot%V = 0.d0
   !

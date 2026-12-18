@@ -496,3 +496,513 @@ void radmc_lubksb_avx2(const double * __restrict a,
         --j;
     }
 }
+
+/*
+ * Fused zero-buffer AVX2 kernel for 2D axisymmetric anisotropic polarized scattering
+ * accumulation (exact IEEE-754 equivalent of Pass A1 + A2 + B1 + B2 in
+ * polarization_randomorient_scatsource_2daniso).
+ *
+ * mode flags:
+ *   is_pol == 1, z_stride == 4: polarized, no Z34/V0, pre-combined (zc4, dzc4)
+ *   is_pol == 1, z_stride == 6: polarized, no Z34/V0, single-species zmat(6, nmu)
+ *   is_pol == 0, z_stride == 2: unpolarized, pre-combined (zc2, dzc2) already scaled by E0
+ *   is_pol == 0, z_stride == 6: unpolarized, single-species zmat(6, nmu)
+ *
+ * Returns 0 on full completion, or (id_collinear + 1) if a collinear lane (slen < 1e-14)
+ * was encountered so the caller can run the exact rare collinear fixup for the block.
+ */
+static inline void pol2d_collinear_lane(
+    double ck, double sk, int is_pol,
+    const double * __restrict n0, const double * __restrict s0, const double * __restrict t0,
+    const double * __restrict so, const double * __restrict to,
+    double Q0, double U0,
+    double *c2o_out, double *s2o_out, double *qin_out, double *uin_out)
+{
+    double nx = n0[0] * ck - n0[1] * sk;
+    double ny = n0[0] * sk + n0[1] * ck;
+    double nz = n0[2];
+    double sv0, sv1, sv2;
+    /* Exact match to polarization_make_s_vector(nvec, svec) */
+    if (fabs(nx) > 0.5) {
+        sv0 = -nz;
+        sv1 =  0.0;
+        sv2 =  nx;
+    } else {
+        sv0 =  0.0;
+        sv1 =  nz;
+        sv2 = -ny;
+    }
+    {
+        double rr = 1.0 / sqrt(sv0 * sv0 + sv1 * sv1 + sv2 * sv2);
+        sv0 *= rr;
+        sv1 *= rr;
+        sv2 *= rr;
+    }
+    if (is_pol) {
+        double skx = s0[0] * ck - s0[1] * sk;
+        double sky = s0[0] * sk + s0[1] * ck;
+        double tkx = t0[0] * ck - t0[1] * sk;
+        double tky = t0[0] * sk + t0[1] * ck;
+        double ca  = sv0 * skx + sv1 * sky + sv2 * s0[2];
+        double sa  = sv0 * tkx + sv1 * tky + sv2 * t0[2];
+        double c2  = ca * ca - sa * sa;
+        double s2  = 2.0 * sa * ca;
+        *qin_out =  Q0 * c2 + U0 * s2;
+        *uin_out = -Q0 * s2 + U0 * c2;
+    }
+    double ca = sv0 * so[0] + sv1 * so[1] + sv2 * so[2];
+    double sa = sv0 * to[0] + sv1 * to[1] + sv2 * to[2];
+    *c2o_out = ca * ca - sa * sa;
+    *s2o_out = 2.0 * sa * ca;
+}
+
+#ifdef __AVX2__
+static inline void pol2d_passb_pol_zc4(
+    int nb, int nmu_m2, int add_mode, int single_step,
+    double E0,
+    const double * __restrict mu, const int * __restrict ibin,
+    const double * __restrict qin, const double * __restrict uin,
+    const double * __restrict c2o, const double * __restrict s2o,
+    const int * __restrict lut, const double * __restrict mui, const double * __restrict invd,
+    const double * __restrict zc4, const double * __restrict dzc4,
+    double * __restrict dst)
+{
+    const __m128d vE0 = _mm_set1_pd(E0);
+    if (add_mode && single_step) {
+        for (int k = 0; k < nb; ++k) {
+            int jlo = lut[ibin[k]] - 1;
+            const double mv = mu[k];
+            jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+            double eps = (mv - mui[jlo]) * invd[jlo];
+            if (eps < 0.0) eps = 0.0;
+            else if (eps > 1.0) eps = 1.0;
+
+            __m256d z4 = _mm256_fmadd_pd(_mm256_set1_pd(eps),
+                                         _mm256_loadu_pd(dzc4 + (size_t)jlo * 4),
+                                         _mm256_loadu_pd(zc4  + (size_t)jlo * 4));
+            __m128d zlo = _mm256_castpd256_pd128(z4);      /* [z11, z12] */
+            __m128d zhi = _mm256_extractf128_pd(z4, 1);    /* [z22, z33] */
+            __m128d zq  = _mm_shuffle_pd(zlo, zhi, 1);     /* [z12, z22] */
+            __m128d s1q = _mm_fmadd_pd(zq, _mm_set1_pd(qin[k]), _mm_mul_pd(zlo, vE0));
+            const double s1 = _mm_cvtsd_f64(s1q);
+            const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(s1q, s1q));
+            const double su = _mm_cvtsd_f64(_mm_unpackhi_pd(zhi, zhi)) * uin[k];
+            const double c2 = c2o[k], s2 = s2o[k];
+            double *dptr = dst + (size_t)k * 4;
+            dptr[0] += s1;
+            dptr[1] +=  sq * c2 + su * s2;
+            dptr[2] += -sq * s2 + su * c2;
+        }
+        return;
+    }
+    for (int k = 0; k < nb; ++k) {
+        int jlo = lut[ibin[k]] - 1;
+        const double mv = mu[k];
+        if (single_step) jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+        else             while (jlo < nmu_m2 && mv < mui[jlo + 1]) ++jlo;
+        double eps = (mv - mui[jlo]) * invd[jlo];
+        if (eps < 0.0) eps = 0.0;
+        else if (eps > 1.0) eps = 1.0;
+
+        __m256d z4 = _mm256_fmadd_pd(_mm256_set1_pd(eps),
+                                     _mm256_loadu_pd(dzc4 + (size_t)jlo * 4),
+                                     _mm256_loadu_pd(zc4  + (size_t)jlo * 4));
+        __m128d zlo = _mm256_castpd256_pd128(z4);
+        __m128d zhi = _mm256_extractf128_pd(z4, 1);
+        __m128d zq  = _mm_shuffle_pd(zlo, zhi, 1);
+        __m128d s1q = _mm_fmadd_pd(zq, _mm_set1_pd(qin[k]), _mm_mul_pd(zlo, vE0));
+        const double s1 = _mm_cvtsd_f64(s1q);
+        const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(s1q, s1q));
+        const double su = _mm_cvtsd_f64(_mm_unpackhi_pd(zhi, zhi)) * uin[k];
+        const double c2 = c2o[k], s2 = s2o[k];
+        double *dptr = dst + (size_t)k * 4;
+        if (add_mode) {
+            dptr[0] += s1; dptr[1] += sq * c2 + su * s2; dptr[2] += -sq * s2 + su * c2;
+        } else {
+            dptr[0]  = s1; dptr[1]  = sq * c2 + su * s2; dptr[2]  = -sq * s2 + su * c2; dptr[3] = 0.0;
+        }
+    }
+}
+
+static inline void pol2d_passb_pol_z6(
+    int nb, int nmu_m2, int add_mode, int single_step,
+    double E0,
+    const double * __restrict mu, const int * __restrict ibin,
+    const double * __restrict qin, const double * __restrict uin,
+    const double * __restrict c2o, const double * __restrict s2o,
+    const int * __restrict lut, const double * __restrict mui, const double * __restrict invd,
+    const double * __restrict zmat,
+    double * __restrict dst)
+{
+    const __m128d vE0 = _mm_set1_pd(E0);
+    if (add_mode && single_step) {
+        for (int k = 0; k < nb; ++k) {
+            int jlo = lut[ibin[k]] - 1;
+            const double mv = mu[k];
+            jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+            double eps = (mv - mui[jlo]) * invd[jlo];
+            if (eps < 0.0) eps = 0.0;
+            else if (eps > 1.0) eps = 1.0;
+
+            __m256d z4 = _mm256_fmadd_pd(_mm256_set1_pd(eps),
+                                         _mm256_loadu_pd(zmat + (size_t)(jlo + 1) * 6),
+                                         _mm256_mul_pd(_mm256_set1_pd(1.0 - eps),
+                                                       _mm256_loadu_pd(zmat + (size_t)jlo * 6)));
+            __m128d zlo = _mm256_castpd256_pd128(z4);
+            __m128d zhi = _mm256_extractf128_pd(z4, 1);
+            __m128d zq  = _mm_shuffle_pd(zlo, zhi, 1);
+            __m128d s1q = _mm_fmadd_pd(zq, _mm_set1_pd(qin[k]), _mm_mul_pd(zlo, vE0));
+            const double s1 = _mm_cvtsd_f64(s1q);
+            const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(s1q, s1q));
+            const double su = _mm_cvtsd_f64(_mm_unpackhi_pd(zhi, zhi)) * uin[k];
+            const double c2 = c2o[k], s2 = s2o[k];
+            double *dptr = dst + (size_t)k * 4;
+            dptr[0] += s1;
+            dptr[1] +=  sq * c2 + su * s2;
+            dptr[2] += -sq * s2 + su * c2;
+        }
+        return;
+    }
+    for (int k = 0; k < nb; ++k) {
+        int jlo = lut[ibin[k]] - 1;
+        const double mv = mu[k];
+        if (single_step) jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+        else             while (jlo < nmu_m2 && mv < mui[jlo + 1]) ++jlo;
+        double eps = (mv - mui[jlo]) * invd[jlo];
+        if (eps < 0.0) eps = 0.0;
+        else if (eps > 1.0) eps = 1.0;
+
+        __m256d z4 = _mm256_fmadd_pd(_mm256_set1_pd(eps),
+                                     _mm256_loadu_pd(zmat + (size_t)(jlo + 1) * 6),
+                                     _mm256_mul_pd(_mm256_set1_pd(1.0 - eps),
+                                                   _mm256_loadu_pd(zmat + (size_t)jlo * 6)));
+        __m128d zlo = _mm256_castpd256_pd128(z4);
+        __m128d zhi = _mm256_extractf128_pd(z4, 1);
+        __m128d zq  = _mm_shuffle_pd(zlo, zhi, 1);
+        __m128d s1q = _mm_fmadd_pd(zq, _mm_set1_pd(qin[k]), _mm_mul_pd(zlo, vE0));
+        const double s1 = _mm_cvtsd_f64(s1q);
+        const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(s1q, s1q));
+        const double su = _mm_cvtsd_f64(_mm_unpackhi_pd(zhi, zhi)) * uin[k];
+        const double c2 = c2o[k], s2 = s2o[k];
+        double *dptr = dst + (size_t)k * 4;
+        if (add_mode) {
+            dptr[0] += s1; dptr[1] += sq * c2 + su * s2; dptr[2] += -sq * s2 + su * c2;
+        } else {
+            dptr[0]  = s1; dptr[1]  = sq * c2 + su * s2; dptr[2]  = -sq * s2 + su * c2; dptr[3] = 0.0;
+        }
+    }
+}
+
+static inline void pol2d_passb_unpol(
+    int nb, int nmu_m2, int add_mode, int single_step, int z_stride,
+    double E0,
+    const double * __restrict mu, const int * __restrict ibin,
+    const double * __restrict c2o, const double * __restrict s2o,
+    const int * __restrict lut, const double * __restrict mui, const double * __restrict invd,
+    const double * __restrict za, const double * __restrict zb,
+    double * __restrict dst)
+{
+    if (z_stride == 2 && add_mode && single_step) {
+        for (int k = 0; k < nb; ++k) {
+            int jlo = lut[ibin[k]] - 1;
+            const double mv = mu[k];
+            jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+            double eps = (mv - mui[jlo]) * invd[jlo];
+            if (eps < 0.0) eps = 0.0;
+            else if (eps > 1.0) eps = 1.0;
+            __m128d z2 = _mm_fmadd_pd(_mm_set1_pd(eps),
+                                      _mm_loadu_pd(zb + (size_t)jlo * 2),
+                                      _mm_loadu_pd(za + (size_t)jlo * 2));
+            const double s1 = _mm_cvtsd_f64(z2);
+            const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(z2, z2));
+            double *dptr = dst + (size_t)k * 4;
+            dptr[0] += s1;
+            dptr[1] +=  sq * c2o[k];
+            dptr[2] += -sq * s2o[k];
+        }
+        return;
+    }
+    if (z_stride == 6 && add_mode && single_step) {
+        const __m128d vE0 = _mm_set1_pd(E0);
+        for (int k = 0; k < nb; ++k) {
+            int jlo = lut[ibin[k]] - 1;
+            const double mv = mu[k];
+            jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+            double eps = (mv - mui[jlo]) * invd[jlo];
+            if (eps < 0.0) eps = 0.0;
+            else if (eps > 1.0) eps = 1.0;
+            __m128d z2 = _mm_mul_pd(vE0,
+                                    _mm_fmadd_pd(_mm_set1_pd(eps),
+                                                 _mm_loadu_pd(za + (size_t)(jlo + 1) * 6),
+                                                 _mm_mul_pd(_mm_set1_pd(1.0 - eps),
+                                                            _mm_loadu_pd(za + (size_t)jlo * 6))));
+            const double s1 = _mm_cvtsd_f64(z2);
+            const double sq = _mm_cvtsd_f64(_mm_unpackhi_pd(z2, z2));
+            double *dptr = dst + (size_t)k * 4;
+            dptr[0] += s1;
+            dptr[1] +=  sq * c2o[k];
+            dptr[2] += -sq * s2o[k];
+        }
+        return;
+    }
+    for (int k = 0; k < nb; ++k) {
+        int jlo = lut[ibin[k]] - 1;
+        const double mv = mu[k];
+        if (single_step) jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+        else             while (jlo < nmu_m2 && mv < mui[jlo + 1]) ++jlo;
+        double eps = (mv - mui[jlo]) * invd[jlo];
+        if (eps < 0.0) eps = 0.0;
+        else if (eps > 1.0) eps = 1.0;
+        double s1, sq;
+        if (z_stride == 2) {
+            const double *z0 = za + (size_t)jlo * 2;
+            const double *dz = zb + (size_t)jlo * 2;
+            s1 = z0[0] + eps * dz[0];
+            sq = z0[1] + eps * dz[1];
+        } else {
+            const double eps1 = 1.0 - eps;
+            const double *z0 = za + (size_t)jlo * 6;
+            const double *z1 = za + (size_t)(jlo + 1) * 6;
+            s1 = (eps1 * z0[0] + eps * z1[0]) * E0;
+            sq = (eps1 * z0[1] + eps * z1[1]) * E0;
+        }
+        double *dptr = dst + (size_t)k * 4;
+        if (add_mode) { dptr[0] += s1; dptr[1] += sq * c2o[k]; dptr[2] += -sq * s2o[k]; }
+        else          { dptr[0]  = s1; dptr[1]  = sq * c2o[k]; dptr[2]  = -sq * s2o[k]; dptr[3] = 0.0; }
+    }
+}
+#endif
+
+void radmc_pol2d_accum_avx2(
+    const int *nrdirs_p, const int *nmu_p,
+    const int *is_pol_p, const int *add_mode_p,
+    const int *z_stride_p, const int *single_step_p,
+    const double * __restrict cosp, const double * __restrict sinp,
+    const double * __restrict proj,     /* 15 projection coeffs: mu(3), uo(3), vo(3), ua(3), va(3) */
+    const double * __restrict stokes0,  /* E0, Q0, U0 */
+    const double * __restrict col_vecs, /* n0(3), s0(3), t0(3), so(3), to(3) for rare collinear fixup */
+    const int * __restrict lut,         /* pol_mu_lut(0:16384), 1-based Fortran indices */
+    const double * __restrict mui,      /* scat_mui_grid(1:nmu) */
+    const double * __restrict invd,     /* pol_mu_invd(1:nmu-1) */
+    const double * __restrict za,       /* zc4 / zc2 / zmat */
+    const double * __restrict zb,       /* dzc4 / dzc2 (unused when z_stride == 6) */
+    double * __restrict dst)            /* dst_buf(4, nrdirs) */
+{
+    const int nrdirs      = *nrdirs_p;
+    const int nmu         = *nmu_p;
+    const int is_pol      = *is_pol_p;
+    const int add_mode    = *add_mode_p;
+    const int z_stride    = *z_stride_p;
+    const int single_step = *single_step_p;
+    const int nmu_m2      = nmu - 2;
+
+    const double mu_a = proj[0],  mu_c = proj[1],  mu_d = proj[2];
+    const double uo_a = proj[3],  uo_c = proj[4],  uo_d = proj[5];
+    const double vo_a = proj[6],  vo_c = proj[7],  vo_d = proj[8];
+    const double ua_a = proj[9],  ua_c = proj[10], ua_d = proj[11];
+    const double va_a = proj[12], va_c = proj[13], va_d = proj[14];
+    const double E0 = stokes0[0], Q0 = stokes0[1], U0 = stokes0[2];
+
+    const double *n0 = col_vecs + 0;
+    const double *s0 = col_vecs + 3;
+    const double *t0 = col_vecs + 6;
+    const double *so = col_vecs + 9;
+    const double *to = col_vecs + 12;
+
+#ifdef __AVX2__
+    enum { BMAX = 128 };
+    double mu_b[BMAX], invs_b[BMAX], c2o_b[BMAX], s2o_b[BMAX], qin_b[BMAX], uin_b[BMAX];
+    int ibin_b[BMAX];
+
+    for (int i0 = 0; i0 < nrdirs; i0 += BMAX) {
+        const int nb = (i0 + BMAX <= nrdirs) ? BMAX : (nrdirs - i0);
+        const double *cp = cosp + i0;
+        const double *sp = sinp + i0;
+        int any_col = 0;
+
+        /* Pass A1: 9 live YMM constants -> zero stack spills */
+        {
+            const __m256d v_mu_a = _mm256_set1_pd(mu_a), v_mu_c = _mm256_set1_pd(mu_c), v_mu_d = _mm256_set1_pd(mu_d);
+            const __m256d v_uo_a = _mm256_set1_pd(uo_a), v_uo_c = _mm256_set1_pd(uo_c), v_uo_d = _mm256_set1_pd(uo_d);
+            const __m256d v_vo_a = _mm256_set1_pd(vo_a), v_vo_c = _mm256_set1_pd(vo_c), v_vo_d = _mm256_set1_pd(vo_d);
+            const __m256d v_p1   = _mm256_set1_pd(1.0);
+            const __m256d v_m1   = _mm256_set1_pd(-1.0);
+            const __m256d v_sc   = _mm256_set1_pd(8192.0);
+            int k = 0;
+            for (; k <= nb - 4; k += 4) {
+                __m256d ck = _mm256_loadu_pd(cp + k);
+                __m256d sk = _mm256_loadu_pd(sp + k);
+                __m256d mu = _mm256_fmadd_pd(v_mu_a, ck, _mm256_fmadd_pd(v_mu_c, sk, v_mu_d));
+                mu = _mm256_max_pd(v_m1, _mm256_min_pd(v_p1, mu));
+                _mm256_storeu_pd(mu_b + k, mu);
+                __m128i ib4 = _mm256_cvttpd_epi32(_mm256_mul_pd(_mm256_sub_pd(v_p1, mu), v_sc));
+                ib4 = _mm_max_epi32(_mm_setzero_si128(), _mm_min_epi32(_mm_set1_epi32(16384), ib4));
+                _mm_storeu_si128((__m128i *)(ibin_b + k), ib4);
+
+                __m256d uo = _mm256_fmadd_pd(v_uo_a, ck, _mm256_fmadd_pd(v_uo_c, sk, v_uo_d));
+                __m256d vo = _mm256_fmadd_pd(v_vo_a, ck, _mm256_fmadd_pd(v_vo_c, sk, v_vo_d));
+                __m256d uo2 = _mm256_mul_pd(uo, uo);
+                __m256d vo2 = _mm256_mul_pd(vo, vo);
+                __m256d slen = _mm256_add_pd(uo2, vo2);
+                any_col |= _mm256_movemask_pd(_mm256_cmp_pd(slen, _mm256_set1_pd(1.0e-14), _CMP_LT_OQ));
+                __m256d invs = _mm256_div_pd(v_p1, _mm256_max_pd(slen, _mm256_set1_pd(1.0e-30)));
+                _mm256_storeu_pd(invs_b + k, invs);
+                _mm256_storeu_pd(c2o_b + k, _mm256_mul_pd(_mm256_sub_pd(uo2, vo2), invs));
+                _mm256_storeu_pd(s2o_b + k, _mm256_mul_pd(_mm256_add_pd(uo, uo), _mm256_mul_pd(vo, invs)));
+            }
+            for (; k < nb; ++k) {
+                const double ck = cp[k], sk = sp[k];
+                double mv = mu_a * ck + mu_c * sk + mu_d;
+                if (mv < -1.0) mv = -1.0; else if (mv > 1.0) mv = 1.0;
+                mu_b[k] = mv;
+                int ib = (int)((1.0 - mv) * 8192.0);
+                if (ib < 0) ib = 0; else if (ib > 16384) ib = 16384;
+                ibin_b[k] = ib;
+                const double uo = uo_a * ck + uo_c * sk + uo_d;
+                const double vo = vo_a * ck + vo_c * sk + vo_d;
+                const double slen = uo * uo + vo * vo;
+                if (slen < 1.0e-14) any_col = 1;
+                const double invs = 1.0 / (slen > 1.0e-30 ? slen : 1.0e-30);
+                invs_b[k] = invs;
+                c2o_b[k]  = (uo * uo - vo * vo) * invs;
+                s2o_b[k]  = (2.0 * uo * vo) * invs;
+            }
+        }
+
+        /* Pass A2: incoming Stokes rotation (8 live YMM constants, division-free -> zero spills) */
+        if (is_pol) {
+            const __m256d v_ua_a = _mm256_set1_pd(ua_a), v_ua_c = _mm256_set1_pd(ua_c), v_ua_d = _mm256_set1_pd(ua_d);
+            const __m256d v_va_a = _mm256_set1_pd(va_a), v_va_c = _mm256_set1_pd(va_c), v_va_d = _mm256_set1_pd(va_d);
+            const __m256d v_Q0   = _mm256_set1_pd(Q0),   v_U0   = _mm256_set1_pd(U0);
+            int k = 0;
+            for (; k <= nb - 4; k += 4) {
+                __m256d ck   = _mm256_loadu_pd(cp + k);
+                __m256d sk   = _mm256_loadu_pd(sp + k);
+                __m256d ua   = _mm256_fmadd_pd(v_ua_a, ck, _mm256_fmadd_pd(v_ua_c, sk, v_ua_d));
+                __m256d va   = _mm256_fmadd_pd(v_va_a, ck, _mm256_fmadd_pd(v_va_c, sk, v_va_d));
+                __m256d invs = _mm256_loadu_pd(invs_b + k);
+                __m256d c2   = _mm256_mul_pd(_mm256_fmsub_pd(ua, ua, _mm256_mul_pd(va, va)), invs);
+                __m256d s2   = _mm256_mul_pd(_mm256_add_pd(ua, ua), _mm256_mul_pd(va, invs));
+                _mm256_storeu_pd(qin_b + k, _mm256_fmadd_pd(v_Q0, c2, _mm256_mul_pd(v_U0, s2)));
+                _mm256_storeu_pd(uin_b + k, _mm256_fnmadd_pd(v_Q0, s2, _mm256_mul_pd(v_U0, c2)));
+            }
+            for (; k < nb; ++k) {
+                const double ck = cp[k], sk = sp[k];
+                const double ua = ua_a * ck + ua_c * sk + ua_d;
+                const double va = va_a * ck + va_c * sk + va_d;
+                const double invs = invs_b[k];
+                const double c2 = (ua * ua - va * va) * invs;
+                const double s2 = (2.0 * ua * va) * invs;
+                qin_b[k] =  Q0 * c2 + U0 * s2;
+                uin_b[k] = -Q0 * s2 + U0 * c2;
+            }
+        }
+
+        if (__builtin_expect(any_col != 0, 0)) {
+            for (int k = 0; k < nb; ++k) {
+                const double uo = uo_a * cp[k] + uo_c * sp[k] + uo_d;
+                const double vo = vo_a * cp[k] + vo_c * sp[k] + vo_d;
+                if (uo * uo + vo * vo < 1.0e-14) {
+                    pol2d_collinear_lane(cp[k], sp[k], is_pol, n0, s0, t0, so, to, Q0, U0,
+                                         &c2o_b[k], &s2o_b[k], &qin_b[k], &uin_b[k]);
+                }
+            }
+        }
+
+        /* Fused register-only Pass B1 + B2 */
+        double *dst_blk = dst + (size_t)i0 * 4;
+        if (is_pol) {
+            if (z_stride == 4) {
+                pol2d_passb_pol_zc4(nb, nmu_m2, add_mode, single_step, E0,
+                                    mu_b, ibin_b, qin_b, uin_b, c2o_b, s2o_b,
+                                    lut, mui, invd, za, zb, dst_blk);
+            } else {
+                pol2d_passb_pol_z6(nb, nmu_m2, add_mode, single_step, E0,
+                                   mu_b, ibin_b, qin_b, uin_b, c2o_b, s2o_b,
+                                   lut, mui, invd, za, dst_blk);
+            }
+        } else {
+            pol2d_passb_unpol(nb, nmu_m2, add_mode, single_step, z_stride, E0,
+                              mu_b, ibin_b, c2o_b, s2o_b,
+                              lut, mui, invd, za, zb, dst_blk);
+        }
+    }
+    return;
+#endif
+
+    /* Portable non-AVX2 scalar fallback */
+    for (int id = 0; id < nrdirs; ++id) {
+        const double ck = cosp[id], sk = sinp[id];
+        double mv = mu_a * ck + mu_c * sk + mu_d;
+        if (mv < -1.0) mv = -1.0; else if (mv > 1.0) mv = 1.0;
+        const double uo = uo_a * ck + uo_c * sk + uo_d;
+        const double vo = vo_a * ck + vo_c * sk + vo_d;
+        const double slen = uo * uo + vo * vo;
+        double c2o, s2o, qin = 0.0, uin = 0.0;
+        if (slen >= 1.0e-14) {
+            const double invs = 1.0 / slen;
+            c2o = (uo * uo - vo * vo) * invs;
+            s2o = (2.0 * uo * vo) * invs;
+            if (is_pol) {
+                const double ua = ua_a * ck + ua_c * sk + ua_d;
+                const double va = va_a * ck + va_c * sk + va_d;
+                const double c2 = (ua * ua - va * va) * invs;
+                const double s2 = (2.0 * ua * va) * invs;
+                qin =  Q0 * c2 + U0 * s2;
+                uin = -Q0 * s2 + U0 * c2;
+            }
+        } else {
+            pol2d_collinear_lane(ck, sk, is_pol, n0, s0, t0, so, to, Q0, U0,
+                                 &c2o, &s2o, &qin, &uin);
+        }
+        int ib = (int)((1.0 - mv) * 8192.0);
+        if (ib < 0) ib = 0; else if (ib > 16384) ib = 16384;
+        int jlo = lut[ib] - 1;
+        if (single_step) jlo += (jlo < nmu_m2 && mv < mui[jlo + 1]);
+        else             while (jlo < nmu_m2 && mv < mui[jlo + 1]) ++jlo;
+        double eps = (mv - mui[jlo]) * invd[jlo];
+        if (eps < 0.0) eps = 0.0; else if (eps > 1.0) eps = 1.0;
+        double *dptr = dst + (size_t)id * 4;
+        if (is_pol) {
+            double z11, z12, z22, z33;
+            if (z_stride == 4) {
+                const double *z0 = za + (size_t)jlo * 4;
+                const double *dz = zb + (size_t)jlo * 4;
+                z11 = z0[0] + eps * dz[0]; z12 = z0[1] + eps * dz[1];
+                z22 = z0[2] + eps * dz[2]; z33 = z0[3] + eps * dz[3];
+            } else {
+                const double eps1 = 1.0 - eps;
+                const double *z0 = za + (size_t)jlo * 6;
+                const double *z1 = za + (size_t)(jlo + 1) * 6;
+                z11 = eps1 * z0[0] + eps * z1[0]; z12 = eps1 * z0[1] + eps * z1[1];
+                z22 = eps1 * z0[2] + eps * z1[2]; z33 = eps1 * z0[3] + eps * z1[3];
+            }
+            const double s1 = z11 * E0 + z12 * qin;
+            const double sq = z12 * E0 + z22 * qin;
+            const double su = z33 * uin;
+            const double oq =  sq * c2o + su * s2o;
+            const double ou = -sq * s2o + su * c2o;
+            if (add_mode) { dptr[0] += s1; dptr[1] += oq; dptr[2] += ou; }
+            else          { dptr[0]  = s1; dptr[1]  = oq; dptr[2]  = ou; dptr[3] = 0.0; }
+        } else {
+            double s1, sq;
+            if (z_stride == 2) {
+                const double *z0 = za + (size_t)jlo * 2;
+                const double *dz = zb + (size_t)jlo * 2;
+                s1 = z0[0] + eps * dz[0];
+                sq = z0[1] + eps * dz[1];
+            } else {
+                const double eps1 = 1.0 - eps;
+                const double *z0 = za + (size_t)jlo * 6;
+                const double *z1 = za + (size_t)(jlo + 1) * 6;
+                s1 = (eps1 * z0[0] + eps * z1[0]) * E0;
+                sq = (eps1 * z0[1] + eps * z1[1]) * E0;
+            }
+            const double oq =  sq * c2o;
+            const double ou = -sq * s2o;
+            if (add_mode) { dptr[0] += s1; dptr[1] += oq; dptr[2] += ou; }
+            else          { dptr[0]  = s1; dptr[1]  = oq; dptr[2]  = ou; dptr[3] = 0.0; }
+        }
+    }
+}
+
