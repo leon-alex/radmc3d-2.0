@@ -36,11 +36,54 @@
 !
 !=======================================================================
 module lines_module
+use iso_c_binding, only: c_int, c_double
 use amr_module
 use rtglobal_module
 use ioput_module
 use mathroutines_module
 use constants_module
+!
+! C/AVX2 line-profile and 4-cell batched LVG/OptThin kernels
+!
+interface
+   subroutine radmc_lines_gauss_accum_avx2( &
+        nf, is_first, nu0, nu0_shift, alpha, alp_fac, j_fac, &
+        freqs, anu_m, jnu_m) &
+        bind(C, name="radmc_lines_gauss_accum_avx2")
+      import :: c_int, c_double
+      integer(c_int), value :: nf, is_first
+      real(c_double), value :: nu0, nu0_shift, alpha, alp_fac, j_fac
+      real(c_double), intent(in)    :: freqs(*)
+      real(c_double), intent(inout) :: anu_m(*), jnu_m(*)
+   end subroutine radmc_lines_gauss_accum_avx2
+
+   integer(c_int) function radmc_lvg_solve4_avx2( &
+        mode, nlev, nlin, npartner, ntransmax, ntempmax, &
+        ld_pop, active_mask, has_len, maxiter, &
+        convcrit, solving_speed, kk_over_umass, cc_over_sqrtpi, &
+        gdeg, edivk, line_iup, line_idown, &
+        line_bdu, line_bud, line_aud, line_gratio, &
+        line_taucoef, line_acoef_u, line_inv_nu0, bg_bpl, &
+        col_ntemp, col_ntrans, col_temps, col_iup, col_idown, col_rates_t, &
+        gast4_in, nrdens4_in, velgrad4_in, lscale4_in, turb4_in, cnd4_in, &
+        niter4_out, maser4_out, pop4_out) &
+        bind(C, name="radmc_lvg_solve4_avx2")
+      import :: c_int, c_double
+      integer(c_int), value :: mode, nlev, nlin, npartner, ntransmax, ntempmax
+      integer(c_int), value :: ld_pop, active_mask, has_len, maxiter
+      real(c_double), value :: convcrit, solving_speed, kk_over_umass, cc_over_sqrtpi
+      real(c_double), intent(in)  :: gdeg(*), edivk(*)
+      integer(c_int), intent(in)  :: line_iup(*), line_idown(*)
+      real(c_double), intent(in)  :: line_bdu(*), line_bud(*), line_aud(*), line_gratio(*)
+      real(c_double), intent(in)  :: line_taucoef(*), line_acoef_u(*), line_inv_nu0(*), bg_bpl(*)
+      integer(c_int), intent(in)  :: col_ntemp(*), col_ntrans(*), col_iup(*), col_idown(*)
+      real(c_double), intent(in)  :: col_temps(*), col_rates_t(*)
+      real(c_double), intent(in)  :: gast4_in(4), nrdens4_in(4), velgrad4_in(4)
+      real(c_double), intent(in)  :: lscale4_in(4), turb4_in(4), cnd4_in(*)
+      integer(c_int), intent(out) :: niter4_out(4), maser4_out(4)
+      real(c_double), intent(out) :: pop4_out(*)
+   end function radmc_lvg_solve4_avx2
+end interface
 !
 ! The maximum nr of levels and lines, used for the array sizes
 !
@@ -4501,6 +4544,63 @@ subroutine lines_compute_optthinpop(ispec,nlev,nlin,npartner,npartnermax, &
 end subroutine lines_compute_optthinpop
 
 
+!--------------------------------------------------------------------------------
+!    4-CELL BATCHED AVX2 NON-LTE SOLVER (MODE 3 = LVG, MODE 4 = OPTTHIN)
+!--------------------------------------------------------------------------------
+subroutine lines_compute_nonlte_pop4(mode,ispec,nlev,nlin,npartner,npartnermax, &
+                                     active_mask,has_len,gast4,nrdens4,velgrad4,&
+                                     lscale4,turb4,cnd4,ld_pop,pop4,            &
+                                     niter4,maser4,fallback_mask)
+  implicit none
+  integer, intent(in) :: mode,ispec,nlev,nlin,npartner,npartnermax,active_mask,ld_pop
+  logical, intent(in) :: has_len
+  double precision, intent(in)  :: gast4(4),nrdens4(4),velgrad4(4),lscale4(4),turb4(4)
+  double precision, intent(in)  :: cnd4(4,npartnermax)
+  double precision, intent(out) :: pop4(ld_pop,4)
+  integer, intent(out) :: niter4(4),maser4(4),fallback_mask
+  integer :: iline
+  integer(c_int) :: niter4_c(4),maser4_c(4),fb_c,has_len_c
+  double precision :: bg_bpl(256)
+  !
+  if((nlev.lt.2).or.(nlev.gt.64).or.(nlin.lt.0).or.(nlin.gt.256).or. &
+     (npartner.lt.1).or.(npartner.gt.8).or.(has_len.and.(lines_profile.ne.0))) then
+     fallback_mask = iand(active_mask, 15)
+     niter4 = 0
+     maser4 = 0
+     return
+  endif
+  if(mode.eq.3) then
+     if(allocated(lines_bg_bpl).and.(lines_tbg.eq.lines_bg_bpl_tbg)) then
+        bg_bpl(1:nlin) = lines_bg_bpl(1:nlin,ispec)
+     else
+        do iline=1,nlin
+           bg_bpl(iline) = bplanck(lines_tbg,lines_nu0(iline,ispec))
+        enddo
+     endif
+  else
+     bg_bpl(1) = 0.d0
+  endif
+  has_len_c = merge(1_c_int, 0_c_int, has_len)
+  fb_c = radmc_lvg_solve4_avx2( &
+       int(mode,c_int), int(nlev,c_int), int(nlin,c_int), int(npartner,c_int), &
+       int(lines_collisions_ntransmax,c_int), int(lines_collisions_ntempmax,c_int), &
+       int(ld_pop,c_int), int(active_mask,c_int), has_len_c, int(lines_nonlte_maxiter,c_int), &
+       lines_nonlte_convcrit, lines_solving_speed, kk/lines_umass(ispec), cc/sqrtpi, &
+       lines_level_gdeg(1,ispec), lines_level_edivk(1,ispec), &
+       lines_levelup(1,ispec), lines_leveldown(1,ispec), &
+       lines_bdu(1,ispec), lines_bud(1,ispec), lines_aud(1,ispec), lines_gratio(1,ispec), &
+       lines_lvg_taucoef(1,ispec), lines_acoef_u(1,ispec), lines_inv_nu0(1,ispec), bg_bpl(1), &
+       lines_collisions_ntemp(1,ispec), lines_collisions_ntrans(1,ispec), &
+       lines_collisions_temperatures(1,1,ispec), &
+       lines_collisions_levelup(1,1,ispec), lines_collisions_leveldown(1,1,ispec), &
+       lines_collisions_rates_t(1,1,1,ispec), &
+       gast4, nrdens4, velgrad4, lscale4, turb4, cnd4(1,1), &
+       niter4_c, maser4_c, pop4(1,1))
+  fallback_mask = int(fb_c)
+  niter4 = int(niter4_c)
+  maser4 = int(maser4_c)
+end subroutine lines_compute_nonlte_pop4
+
 
 !-------------------------------------------------------------------
 !                   WRITE THE LEVEL POPULATIONS
@@ -6459,14 +6559,9 @@ subroutine lines_serial_addto_jnu_alpnu(nrfreq,inu0,inu1,freq,src,alp)
         !
         if(lines_profile.eq.0) then
            if(alpbase.ge.0.d0) then
-              !$OMP SIMD PRIVATE(inu,x,x2,phi)
-              do inu=inu0,inu1
-                 x   = alpha * ((freq(inu) - nu0) - nu0_dop)
-                 x2  = x * x
-                 phi = merge(phi_norm * exp(-min(x2, 745.d0)), 0.d0, x2.lt.745.d0)
-                 src(inu) = src(inu) + jbase * phi
-                 alp(inu) = alp(inu) + alpbase * phi
-              enddo
+              call radmc_lines_gauss_accum_avx2(int(inu1-inu0+1,c_int), 0_c_int, &
+                   nu0, nu0_dop, alpha, alpbase*phi_norm, jbase*phi_norm,        &
+                   freq(inu0), alp(inu0), src(inu0))
            else
               do inu=inu0,inu1
                  x  = alpha * ((freq(inu) - nu0) - nu0_dop)
@@ -6950,17 +7045,22 @@ subroutine lines_jnu_anu_from_nup_ndown_multi(nlines,nup,ndown,doppler, &
   double precision, intent(in) :: doppler, turb, temp, freqs(1:nf)
   double precision, intent(out) :: anu_m(1:nf), jnu_m(1:nf)
   integer :: icnt, iline, ispec, ilinesub, k
+  integer(c_int) :: is_first_c
   double precision :: a, inv_a, alpha, alpha_pi, nu0, nu0_shift, turb2, lor_d
-  double precision :: jbase, alpbase, dnu, x, x2, y, phi
-  logical :: has_maser
+  double precision :: jbase, alpbase, dnu, x, y, phi
+  logical :: has_maser, first_written
   double precision, parameter :: inv_sqrtpi = 1.d0 / sqrtpi
   !
-  icnt        = 0
-  anu_m(1:nf) = 0.d0
-  jnu_m(1:nf) = 0.d0
-  turb2       = turb * turb
-  has_maser   = .false.
-  if(lines_profile.eq.1) lor_d = lines_ray_lorentz_delta(1)
+  icnt          = 0
+  first_written = .false.
+  if(lines_profile.ne.0) then
+     anu_m(1:nf)   = 0.d0
+     jnu_m(1:nf)   = 0.d0
+     first_written = .true.
+     lor_d         = lines_ray_lorentz_delta(1)
+  endif
+  turb2         = turb * turb
+  has_maser     = .false.
   do ispec=1,lines_nr_species
      if(active_nrlines(ispec).le.0) cycle
      a = sqrt(turb2 + 2.d0*kk*temp/lines_umass(ispec))
@@ -6981,15 +7081,11 @@ subroutine lines_jnu_anu_from_nup_ndown_multi(nlines,nup,ndown,doppler, &
            endif
            nu0_shift = doppler * nu0
            if(lines_profile.eq.0) then
-              !$OMP SIMD PRIVATE(k,dnu,x,x2,phi)
-              do k=1,nf
-                 dnu = (freqs(k) - nu0) - nu0_shift
-                 x   = alpha * dnu
-                 x2  = x * x
-                 phi = merge(0.d0, alpha_pi * exp(-min(x2, 745.d0)), x2.ge.745.d0)
-                 anu_m(k) = anu_m(k) + alpbase * phi
-                 jnu_m(k) = jnu_m(k) + jbase * phi
-              enddo
+              is_first_c = merge(0_c_int, 1_c_int, first_written)
+              call radmc_lines_gauss_accum_avx2(int(nf,c_int), is_first_c, &
+                   nu0, nu0_shift, alpha, alpbase*alpha_pi, jbase*alpha_pi,&
+                   freqs(1), anu_m(1), jnu_m(1))
+              first_written = .true.
            else
               y = alpha * lor_d
               do k=1,nf
@@ -7005,6 +7101,10 @@ subroutine lines_jnu_anu_from_nup_ndown_multi(nlines,nup,ndown,doppler, &
         icnt = icnt + active_nrlines(ispec)
      endif
   enddo
+  if(.not.first_written) then
+     anu_m(1:nf) = 0.d0
+     jnu_m(1:nf) = 0.d0
+  endif
   if(has_maser) then
      !$OMP ATOMIC WRITE
      lines_maser_warning = .true.
