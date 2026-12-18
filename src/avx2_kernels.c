@@ -5102,3 +5102,1584 @@ void radmc_pol2d_accum_fast_avx2(
 }
 
 
+/* ============================================================================
+ * 4-photon AVX2 scattering Monte Carlo walkers (Step 2A)
+ * Supports scattering_mode = 1 (nst=1), 4 (nst=4), and 5 (nst=4, full Stokes)
+ * with nrdirs == 1, nspec <= 2, thread-private tbuf, and precomputed cell_cache.
+ * ============================================================================ */
+#ifdef __AVX2__
+static inline void scat4_compute_attenuation(
+    __m256d vdtauabs, __m256d *vxpt_out, __m256d *vxxt_out)
+{
+    const __m256d vone  = _mm256_set1_pd(1.0);
+    const __m256d vhalf = _mm256_set1_pd(0.5);
+    const __m256d vthrd = _mm256_set1_pd(1.0 / 3.0);
+    const __m256d v1e_5 = _mm256_set1_pd(1.0e-5);
+    const __m256d m_big = _mm256_cmp_pd(vdtauabs, v1e_5, _CMP_GT_OQ);
+    const int big_bits  = _mm256_movemask_pd(m_big);
+
+    const __m256d vt1   = _mm256_fnmadd_pd(vdtauabs, vthrd, vone);
+    const __m256d vxxt_t = _mm256_fnmadd_pd(_mm256_mul_pd(vhalf, vdtauabs), vt1, vone);
+    const __m256d vxpt_t = _mm256_fnmadd_pd(vdtauabs, vxxt_t, vone);
+
+    if (big_bits == 0) {
+        *vxpt_out = vxpt_t;
+        *vxxt_out = vxxt_t;
+        return;
+    }
+    const __m256d vxpt_e = exp_neg_avx2_pd(vdtauabs);
+    const __m256d vdsafe = _mm256_max_pd(vdtauabs, _mm256_set1_pd(1.0e-30));
+    const __m256d vxxt_e = _mm256_div_pd(_mm256_sub_pd(vone, vxpt_e), vdsafe);
+    if (big_bits == 15) {
+        *vxpt_out = vxpt_e;
+        *vxxt_out = vxxt_e;
+    } else {
+        *vxpt_out = _mm256_blendv_pd(vxpt_t, vxpt_e, m_big);
+        *vxxt_out = _mm256_blendv_pd(vxxt_t, vxxt_e, m_big);
+    }
+}
+
+static inline void scat4_deposit_tbuf(
+    int scat_mode, int nspec,
+    const int ic_a[4],
+    __m256d vstep_ds, __m256d vstep_dtau, __m256d vinv_vol,
+    __m256d vener, __m256d vpe, __m256d vxxt,
+    const double * __restrict dustdens,
+    const __m256d vpu1[4], const __m256d vpu2[4],
+    double * __restrict tbuf)
+{
+    if (scat_mode == 1) {
+        const __m256d vinv4pi = _mm256_set1_pd(0.079577471545947667884441881686257181);
+        const __m256d vsc = _mm256_mul_pd(
+            _mm256_mul_pd(vstep_dtau, _mm256_mul_pd(vener, vxxt)),
+            _mm256_mul_pd(vinv_vol, vinv4pi));
+        double sc_a[4];
+        _mm256_storeu_pd(sc_a, vsc);
+        tbuf[ic_a[0] - 1] += sc_a[0];
+        tbuf[ic_a[1] - 1] += sc_a[1];
+        tbuf[ic_a[2] - 1] += sc_a[2];
+        tbuf[ic_a[3] - 1] += sc_a[3];
+    } else {
+        const __m256d vbase = (scat_mode == 4) ? vener : vpe;
+        const __m256d vfac  = _mm256_mul_pd(
+            _mm256_mul_pd(vbase, vxxt),
+            _mm256_mul_pd(vstep_ds, vinv_vol));
+        double fac_a[4];
+        _mm256_storeu_pd(fac_a, vfac);
+        if (nspec == 1) {
+            for (int k = 0; k < 4; ++k) {
+                const size_t ic0 = (size_t)(ic_a[k] - 1);
+                const __m256d vd1 = _mm256_set1_pd(dustdens[ic0] * fac_a[k]);
+                double *dp = tbuf + ic0 * 4;
+                _mm256_storeu_pd(dp, _mm256_fmadd_pd(vd1, vpu1[k], _mm256_loadu_pd(dp)));
+            }
+        } else {
+            for (int k = 0; k < 4; ++k) {
+                const size_t ic0 = (size_t)(ic_a[k] - 1);
+                const __m256d vd1 = _mm256_set1_pd(dustdens[2 * ic0]     * fac_a[k]);
+                const __m256d vd2 = _mm256_set1_pd(dustdens[2 * ic0 + 1] * fac_a[k]);
+                double *dp = tbuf + ic0 * 4;
+                __m256d acc = _mm256_loadu_pd(dp);
+                acc = _mm256_fmadd_pd(vd1, vpu1[k], acc);
+                acc = _mm256_fmadd_pd(vd2, vpu2[k], acc);
+                _mm256_storeu_pd(dp, acc);
+            }
+        }
+    }
+}
+#endif
+
+int radmc_mc_scat4_spher3d_avx2(
+    int nx, int ny, int nz, int nspec, int scat_mode, int mirror_eq, int cyclic_phi,
+    const double * __restrict rsq,
+    const double * __restrict th,
+    const double * __restrict ph,
+    const int * __restrict topq,
+    const double * __restrict dustdens,
+    const double * __restrict cell_cache,
+    const double * __restrict pu1_in,
+    const double * __restrict pu2_in,
+    double * __restrict tbuf,
+    double * __restrict rx, double * __restrict ry, double * __restrict rz,
+    const double * __restrict rdx, const double * __restrict rdy, double * __restrict rdz,
+    const double * __restrict dxy2, const double * __restrict dz2,
+    double * __restrict ener, const double * __restrict ener_lim,
+    double * __restrict pe, double * __restrict pq, double * __restrict pu, double * __restrict pv,
+    double * __restrict tau, const double * __restrict taupath,
+    int * __restrict icell, int * __restrict ix, int * __restrict iy, int * __restrict iz,
+    int * __restrict status_out)
+{
+    const double margin_small = 5.0e-12;
+    const double small_val    = 1.0e-12;
+    status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
+
+#ifdef __AVX2__
+    const __m256d vzero  = _mm256_setzero_pd();
+    const __m256d vone   = _mm256_set1_pd(1.0);
+    const __m256d vtwo   = _mm256_set1_pd(2.0);
+    const __m256d v1e50  = _mm256_set1_pd(1.0e50);
+    const __m256d vsmall = _mm256_set1_pd(small_val);
+    const __m256d vnsm   = _mm256_set1_pd(-small_val);
+    const int nxy        = nx * ny;
+
+    __m256d vx       = _mm256_loadu_pd(rx);
+    __m256d vy       = _mm256_loadu_pd(ry);
+    __m256d vz       = _mm256_loadu_pd(rz);
+    const __m256d vdx   = _mm256_loadu_pd(rdx);
+    const __m256d vdy   = _mm256_loadu_pd(rdy);
+    __m256d vdz         = _mm256_loadu_pd(rdz);
+    const __m256d vdxy2 = _mm256_loadu_pd(dxy2);
+    const __m256d vdz2  = _mm256_loadu_pd(dz2);
+    __m256d vener       = _mm256_loadu_pd(ener);
+    const __m256d vener_lim = _mm256_loadu_pd(ener_lim);
+    __m256d vpe = (scat_mode == 5) ? _mm256_loadu_pd(pe) : vzero;
+    __m256d vpq = (scat_mode == 5) ? _mm256_loadu_pd(pq) : vzero;
+    __m256d vpu = (scat_mode == 5) ? _mm256_loadu_pd(pu) : vzero;
+    __m256d vpv = (scat_mode == 5) ? _mm256_loadu_pd(pv) : vzero;
+    __m256d vtau        = _mm256_loadu_pd(tau);
+    const __m256d vtaupath = _mm256_loadu_pd(taupath);
+
+    __m256d vpu1[4], vpu2[4];
+    if (scat_mode >= 4) {
+        for (int k = 0; k < 4; ++k) {
+            vpu1[k] = _mm256_loadu_pd(pu1_in + k * 4);
+            vpu2[k] = (nspec == 2) ? _mm256_loadu_pd(pu2_in + k * 4) : vzero;
+        }
+    }
+
+    int ic0 = icell[0], ic1 = icell[1], ic2 = icell[2], ic3 = icell[3];
+    int ix0 = ix[0], ix1 = ix[1], ix2 = ix[2], ix3 = ix[3];
+    int iy0 = iy[0], iy1 = iy[1], iy2 = iy[2], iy3 = iy[3];
+    int iz0 = iz[0], iz1 = iz[1], iz2 = iz[2], iz3 = iz[3];
+
+    for (int step = 0; step < 100000; ++step) {
+        const __m256d vxy2   = _mm256_fmadd_pd(vx, vx, _mm256_mul_pd(vy, vy));
+        const __m256d vz2    = _mm256_mul_pd(vz, vz);
+        const __m256d vr02   = _mm256_add_pd(vxy2, vz2);
+        const __m256d vxydot = _mm256_fmadd_pd(vx, vdx, _mm256_mul_pd(vy, vdy));
+        const __m256d vzdz   = _mm256_mul_pd(vz, vdz);
+        const __m256d vx0dot = _mm256_add_pd(vxydot, vzdz);
+        const __m256d vbase  = _mm256_fmsub_pd(vx0dot, vx0dot, vr02);
+        const __m256d vnx0d  = _mm256_sub_pd(vzero, vx0dot);
+
+        const __m256d vrsq_in  = _mm256_set_pd(rsq[ix3 - 1], rsq[ix2 - 1], rsq[ix1 - 1], rsq[ix0 - 1]);
+        const __m256d vrsq_out = _mm256_set_pd(rsq[ix3],     rsq[ix2],     rsq[ix1],     rsq[ix0]);
+        const __m256d vdet_in  = _mm256_add_pd(vbase, vrsq_in);
+        const __m256d vdet_out = _mm256_add_pd(vbase, vrsq_out);
+        const __m256d m_hit_in = _mm256_and_pd(
+            _mm256_cmp_pd(vx0dot, vzero, _CMP_LT_OQ),
+            _mm256_cmp_pd(vdet_in, vzero, _CMP_GT_OQ));
+        const __m256d m_out_pos = _mm256_cmp_pd(vdet_out, vzero, _CMP_GT_OQ);
+        const __m256d vdet_r = _mm256_blendv_pd(vdet_out, vdet_in, m_hit_in);
+        const __m256d vsq_r  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet_r));
+        const __m256d vds_in  = _mm256_max_pd(vzero, _mm256_sub_pd(vnx0d, vsq_r));
+        const __m256d vds_out = _mm256_max_pd(vzero,
+            _mm256_blendv_pd(vnx0d, _mm256_add_pd(vnx0d, vsq_r), m_out_pos));
+        __m256d vcross_ds = _mm256_blendv_pd(vds_out, vds_in, m_hit_in);
+
+        const int hit_in_bits = _mm256_movemask_pd(m_hit_in);
+        int icr[4] = {
+            (hit_in_bits & 1) ? 1 : 2, (hit_in_bits & 2) ? 1 : 2,
+            (hit_in_bits & 4) ? 1 : 2, (hit_in_bits & 8) ? 1 : 2
+        };
+
+        /* Theta cones */
+        const __m256d tr0 = _mm256_loadu_pd(th + (size_t)(iy0 - 1) * 4);
+        const __m256d tr1 = _mm256_loadu_pd(th + (size_t)(iy1 - 1) * 4);
+        const __m256d tr2 = _mm256_loadu_pd(th + (size_t)(iy2 - 1) * 4);
+        const __m256d tr3 = _mm256_loadu_pd(th + (size_t)(iy3 - 1) * 4);
+        const __m256d tt0 = _mm256_unpacklo_pd(tr0, tr1);
+        const __m256d tt1 = _mm256_unpackhi_pd(tr0, tr1);
+        const __m256d tt2 = _mm256_unpacklo_pd(tr2, tr3);
+        const __m256d tt3 = _mm256_unpackhi_pd(tr2, tr3);
+        const __m256d vst2_1 = _mm256_permute2f128_pd(tt0, tt2, 0x20);
+        const __m256d vct2_1 = _mm256_permute2f128_pd(tt1, tt3, 0x20);
+        const __m256d vst2_2 = _mm256_permute2f128_pd(tt0, tt2, 0x31);
+        const __m256d vct2_2 = _mm256_permute2f128_pd(tt1, tt3, 0x31);
+        const int tq_arr[4] = { topq[iy0 - 1], topq[iy1 - 1], topq[iy2 - 1], topq[iy3 - 1] };
+
+        const __m256d m_ct2_zero = _mm256_cmp_pd(vct2_2, vzero, _CMP_EQ_OQ);
+        const int ct2_zero_bits  = _mm256_movemask_pd(m_ct2_zero);
+        if (ct2_zero_bits) {
+            const __m256d m_dz_nz  = _mm256_cmp_pd(vdz, vzero, _CMP_NEQ_OQ);
+            const __m256d vdz_safe = _mm256_blendv_pd(vone, vdz, m_dz_nz);
+            const __m256d vds_eq   = _mm256_div_pd(_mm256_sub_pd(vzero, vz), vdz_safe);
+            const __m256d m_eq_hit = _mm256_and_pd(
+                _mm256_and_pd(m_ct2_zero, m_dz_nz),
+                _mm256_and_pd(_mm256_cmp_pd(vds_eq, vzero, _CMP_GT_OQ),
+                              _mm256_cmp_pd(vds_eq, vcross_ds, _CMP_LT_OQ)));
+            const int eq_bits = _mm256_movemask_pd(m_eq_hit);
+            if (eq_bits) {
+                vcross_ds = _mm256_blendv_pd(vcross_ds, vds_eq, m_eq_hit);
+                const int zneg_bits = _mm256_movemask_pd(_mm256_cmp_pd(vz, vzero, _CMP_LT_OQ));
+                for (int k = 0; k < 4; ++k) if (eq_bits & (1 << k)) icr[k] = (zneg_bits & (1 << k)) ? 3 : 4;
+            }
+        }
+        {
+            const __m256d vpa  = _mm256_fmsub_pd(vct2_1, vdxy2, _mm256_mul_pd(vst2_1, vdz2));
+            const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
+            const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
+            const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
+            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
+            const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
+            const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
+            const __m256d vqa  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, vhb), vcross_ds, vlhs);
+            const __m256d m_a  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_and_pd(m_hb_lt, _mm256_cmp_pd(vpc, vzero, _CMP_GT_OQ))),
+                _mm256_or_pd(m_big, _mm256_or_pd(_mm256_cmp_pd(vlhs, vzero, _CMP_LT_OQ), _mm256_cmp_pd(vqa, vzero, _CMP_LE_OQ))));
+            const __m256d vrhs = _mm256_sub_pd(_mm256_sub_pd(vzero, _mm256_mul_pd(vpa, vcross_ds)), vhb);
+            const __m256d vqb  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, _mm256_mul_pd(vtwo, vhb)), vcross_ds, vpc);
+            const __m256d m_b  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_andnot_pd(m_hb_lt, _mm256_cmp_pd(vpa, vzero, _CMP_LT_OQ))),
+                _mm256_or_pd(m_big, _mm256_and_pd(_mm256_cmp_pd(vrhs, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vqb, vzero, _CMP_LE_OQ))));
+            const __m256d m_c1 = _mm256_or_pd(m_a, m_b);
+            if (_mm256_movemask_pd(m_c1)) {
+                const __m256d vsq  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet));
+                const __m256d vnum = _mm256_blendv_pd(_mm256_sub_pd(vzero, _mm256_add_pd(vhb, vsq)), vpc, m_a);
+                const __m256d vden = _mm256_blendv_pd(vpa, _mm256_sub_pd(vsq, vhb), m_a);
+                const __m256d vds1 = _mm256_div_pd(vnum, _mm256_blendv_pd(vone, vden, m_c1));
+                const __m256d m_win = _mm256_and_pd(m_c1, _mm256_cmp_pd(vds1, vcross_ds, _CMP_LT_OQ));
+                const int wbits = _mm256_movemask_pd(m_win);
+                if (wbits) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vds1, m_win);
+                    for (int k = 0; k < 4; ++k) if (wbits & (1 << k)) icr[k] = tq_arr[k] ? 3 : 4;
+                }
+            }
+        }
+        if (ct2_zero_bits != 15) {
+            const __m256d vpa  = _mm256_fmsub_pd(vct2_2, vdxy2, _mm256_mul_pd(vst2_2, vdz2));
+            const __m256d vhb  = _mm256_fmsub_pd(vct2_2, vxydot, _mm256_mul_pd(vst2_2, vzdz));
+            const __m256d vpc  = _mm256_fmsub_pd(vct2_2, vxy2, _mm256_mul_pd(vst2_2, vz2));
+            const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
+            const __m256d m_ok = _mm256_andnot_pd(m_ct2_zero, _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_hb_gt = _mm256_cmp_pd(vhb, vzero, _CMP_GT_OQ);
+            const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
+            const __m256d vlhs = _mm256_sub_pd(_mm256_sub_pd(vzero, vpc), _mm256_mul_pd(vcross_ds, vhb));
+            const __m256d vqa  = _mm256_fmsub_pd(_mm256_fmadd_pd(vpa, vcross_ds, vhb), vcross_ds, vlhs);
+            const __m256d m_a  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_and_pd(m_hb_gt, _mm256_cmp_pd(vpc, vzero, _CMP_LT_OQ))),
+                _mm256_or_pd(m_big, _mm256_or_pd(_mm256_cmp_pd(vlhs, vzero, _CMP_LT_OQ), _mm256_cmp_pd(vqa, vzero, _CMP_GE_OQ))));
+            const __m256d vrhs = _mm256_fmadd_pd(vpa, vcross_ds, vhb);
+            const __m256d vqb  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, _mm256_mul_pd(vtwo, vhb)), vcross_ds, vpc);
+            const __m256d m_b  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_andnot_pd(m_hb_gt, _mm256_cmp_pd(vpa, vzero, _CMP_GT_OQ))),
+                _mm256_or_pd(m_big, _mm256_and_pd(_mm256_cmp_pd(vrhs, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vqb, vzero, _CMP_GE_OQ))));
+            const __m256d m_c2 = _mm256_or_pd(m_a, m_b);
+            if (_mm256_movemask_pd(m_c2)) {
+                const __m256d vsq  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet));
+                const __m256d vnum = _mm256_blendv_pd(_mm256_sub_pd(vsq, vhb), _mm256_sub_pd(vzero, vpc), m_a);
+                const __m256d vden = _mm256_blendv_pd(vpa, _mm256_add_pd(vhb, vsq), m_a);
+                const __m256d vds2 = _mm256_div_pd(vnum, _mm256_blendv_pd(vone, vden, m_c2));
+                const __m256d m_win = _mm256_and_pd(m_c2, _mm256_cmp_pd(vds2, vcross_ds, _CMP_LT_OQ));
+                const int wbits = _mm256_movemask_pd(m_win);
+                if (wbits) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vds2, m_win);
+                    for (int k = 0; k < 4; ++k) if (wbits & (1 << k)) icr[k] = tq_arr[k] ? 4 : 3;
+                }
+            }
+        }
+
+        /* Phi planes */
+        {
+            const __m256d pr0 = _mm256_loadu_pd(ph + (size_t)(iz0 - 1) * 4);
+            const __m256d pr1 = _mm256_loadu_pd(ph + (size_t)(iz1 - 1) * 4);
+            const __m256d pr2 = _mm256_loadu_pd(ph + (size_t)(iz2 - 1) * 4);
+            const __m256d pr3 = _mm256_loadu_pd(ph + (size_t)(iz3 - 1) * 4);
+            const __m256d pt0 = _mm256_unpacklo_pd(pr0, pr1);
+            const __m256d pt1 = _mm256_unpackhi_pd(pr0, pr1);
+            const __m256d pt2 = _mm256_unpacklo_pd(pr2, pr3);
+            const __m256d pt3 = _mm256_unpackhi_pd(pr2, pr3);
+            const __m256d vsp1 = _mm256_permute2f128_pd(pt0, pt2, 0x20);
+            const __m256d vcp1 = _mm256_permute2f128_pd(pt1, pt3, 0x20);
+            const __m256d vsp2 = _mm256_permute2f128_pd(pt0, pt2, 0x31);
+            const __m256d vcp2 = _mm256_permute2f128_pd(pt1, pt3, 0x31);
+            const __m256d m_big = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
+
+            const __m256d vd2_1 = _mm256_fmsub_pd(vdy, vcp1, _mm256_mul_pd(vdx, vsp1));
+            const __m256d vd1_1 = _mm256_fmsub_pd(vx, vsp1, _mm256_mul_pd(vy, vcp1));
+            const __m256d m_p1  = _mm256_and_pd(
+                _mm256_and_pd(_mm256_cmp_pd(vd2_1, vnsm, _CMP_LT_OQ), _mm256_cmp_pd(vd1_1, vzero, _CMP_LE_OQ)),
+                _mm256_or_pd(m_big, _mm256_cmp_pd(vd1_1, _mm256_mul_pd(vcross_ds, vd2_1), _CMP_GT_OQ)));
+            if (_mm256_movemask_pd(m_p1)) {
+                const __m256d vdsp1 = _mm256_div_pd(vd1_1, _mm256_blendv_pd(vone, vd2_1, m_p1));
+                const __m256d m_w1  = _mm256_and_pd(m_p1, _mm256_cmp_pd(vdsp1, vcross_ds, _CMP_LT_OQ));
+                const int w1 = _mm256_movemask_pd(m_w1);
+                if (w1) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vdsp1, m_w1);
+                    for (int k = 0; k < 4; ++k) if (w1 & (1 << k)) icr[k] = 5;
+                }
+            }
+
+            const __m256d vd2_2 = _mm256_fmsub_pd(vdy, vcp2, _mm256_mul_pd(vdx, vsp2));
+            const __m256d vd1_2 = _mm256_fmsub_pd(vx, vsp2, _mm256_mul_pd(vy, vcp2));
+            const __m256d m_p2  = _mm256_and_pd(
+                _mm256_and_pd(_mm256_cmp_pd(vd2_2, vsmall, _CMP_GT_OQ), _mm256_cmp_pd(vd1_2, vzero, _CMP_GE_OQ)),
+                _mm256_or_pd(_mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ),
+                             _mm256_cmp_pd(vd1_2, _mm256_mul_pd(vcross_ds, vd2_2), _CMP_LT_OQ)));
+            if (_mm256_movemask_pd(m_p2)) {
+                const __m256d vdsp2 = _mm256_div_pd(vd1_2, _mm256_blendv_pd(vone, vd2_2, m_p2));
+                const __m256d m_w2  = _mm256_and_pd(m_p2, _mm256_cmp_pd(vdsp2, vcross_ds, _CMP_LT_OQ));
+                const int w2 = _mm256_movemask_pd(m_w2);
+                if (w2) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vdsp2, m_w2);
+                    for (int k = 0; k < 4; ++k) if (w2 & (1 << k)) icr[k] = 6;
+                }
+            }
+        }
+
+        /* Gather cached (aa_tot, as_tot, inv_vol) */
+        const size_t c0 = (size_t)(ic0 - 1) * 3, c1 = (size_t)(ic1 - 1) * 3;
+        const size_t c2 = (size_t)(ic2 - 1) * 3, c3 = (size_t)(ic3 - 1) * 3;
+        const __m256d vaa   = _mm256_set_pd(cell_cache[c3],     cell_cache[c2],     cell_cache[c1],     cell_cache[c0]);
+        const __m256d vas   = _mm256_set_pd(cell_cache[c3 + 1], cell_cache[c2 + 1], cell_cache[c1 + 1], cell_cache[c0 + 1]);
+        const __m256d vinvv = _mm256_set_pd(cell_cache[c3 + 2], cell_cache[c2 + 2], cell_cache[c1 + 2], cell_cache[c0 + 2]);
+
+        const __m256d vdtau     = _mm256_mul_pd(vas, vcross_ds);
+        const __m256d vtau_next = _mm256_add_pd(vtau, vdtau);
+        const __m256d m_ev      = _mm256_cmp_pd(vtau_next, vtaupath, _CMP_GE_OQ);
+        const int ev_mask       = _mm256_movemask_pd(m_ev);
+        const int ic_a_cur[4]   = { ic0, ic1, ic2, ic3 };
+
+        if (ev_mask == 0) {
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vcross_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vcross_ds, vdtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx = _mm256_fmadd_pd(vcross_ds, vdx, vx);
+            const __m256d vny = _mm256_fmadd_pd(vcross_ds, vdy, vy);
+            const __m256d vnz = _mm256_fmadd_pd(vcross_ds, vdz, vz);
+            vtau = vtau_next;
+
+            double nx_a[4], ny_a[4], nz_a[4];
+            _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int iz_a[4] = { iz0, iz1, iz2, iz3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = dead_bits, dz_changed = 0, pos_changed = 0;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                const int tq = tq_arr[k];
+                if (tq) { if (nz_a[k] < 0.0) { nz_a[k] = 0.0; pos_changed = 1; } }
+                else    { if (nz_a[k] > 0.0) { nz_a[k] = 0.0; pos_changed = 1; } }
+                const int is_eq = ((ct2_zero_bits & bit) != 0) && (icr[k] == (tq ? 4 : 3));
+                if (is_eq) {
+                    nz_a[k] = 0.0; pos_changed = 1;
+                    if (mirror_eq) { rdz[k] = fabs(rdz[k]); dz_changed = 1; }
+                }
+                const int c = icr[k];
+                if (c == 1) {
+                    if (ix_a[k] > 1) { ix_a[k] -= 1; ic_a[k] -= 1; }
+                    else {
+                        const double d = 1.0 - margin_small;
+                        nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else if (c == 2) {
+                    if (ix_a[k] < nx) { ix_a[k] += 1; ic_a[k] += 1; }
+                    else {
+                        const double d = 1.0 + margin_small;
+                        nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 2; stop_mask |= bit;
+                    }
+                } else if (c == 3) {
+                    if (iy_a[k] > 1) { iy_a[k] -= 1; ic_a[k] -= nx; }
+                    else {
+                        const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                        const double d = margin_small * nz_a[k] / rc;
+                        nx_a[k] -= nx_a[k] * d; ny_a[k] -= ny_a[k] * d; nz_a[k] += margin_small * rc;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else if (c == 4) {
+                    if (is_eq && mirror_eq) { /* stay */ }
+                    else if (iy_a[k] < ny) { iy_a[k] += 1; ic_a[k] += nx; }
+                    else {
+                        const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                        const double d = margin_small * nz_a[k] / rc;
+                        nx_a[k] += nx_a[k] * d; ny_a[k] += ny_a[k] * d; nz_a[k] -= margin_small * rc;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else if (c == 5) {
+                    if (iz_a[k] > 1) { iz_a[k] -= 1; ic_a[k] -= nxy; }
+                    else if (cyclic_phi) { iz_a[k] = nz; ic_a[k] += (nz - 1) * nxy; }
+                    else {
+                        const double ox = nx_a[k], oy = ny_a[k];
+                        nx_a[k] = ox + margin_small * oy; ny_a[k] = oy - margin_small * ox;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else {
+                    if (iz_a[k] < nz) { iz_a[k] += 1; ic_a[k] += nxy; }
+                    else if (cyclic_phi) { iz_a[k] = 1; ic_a[k] -= (nz - 1) * nxy; }
+                    else {
+                        const double ox = nx_a[k], oy = ny_a[k];
+                        nx_a[k] = ox - margin_small * oy; ny_a[k] = oy + margin_small * ox;
+                        ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                }
+                if (dead_bits & bit) status_out[k] = 2;
+            }
+
+            if (stop_mask != 0) {
+                for (int k = 0; k < 4; ++k) {
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                }
+                _mm256_storeu_pd(ener, vener);
+                if (scat_mode == 5) {
+                    _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                    _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+                }
+                _mm256_storeu_pd(tau, vtau);
+                return stop_mask;
+            }
+            if (pos_changed) {
+                vx = _mm256_loadu_pd(nx_a); vy = _mm256_loadu_pd(ny_a); vz = _mm256_loadu_pd(nz_a);
+            } else {
+                vx = vnx; vy = vny; vz = vnz;
+            }
+            if (dz_changed) vdz = _mm256_loadu_pd(rdz);
+            ix0 = ix_a[0]; ix1 = ix_a[1]; ix2 = ix_a[2]; ix3 = ix_a[3];
+            iy0 = iy_a[0]; iy1 = iy_a[1]; iy2 = iy_a[2]; iy3 = iy_a[3];
+            iz0 = iz_a[0]; iz1 = iz_a[1]; iz2 = iz_a[2]; iz3 = iz_a[3];
+            ic0 = ic_a[0]; ic1 = ic_a[1]; ic2 = ic_a[2]; ic3 = ic_a[3];
+        } else {
+            const __m256d vdt_ev  = _mm256_sub_pd(vtaupath, vtau);
+            const __m256d vds_ev  = _mm256_div_pd(vdt_ev, _mm256_max_pd(vas, _mm256_set1_pd(1.0e-300)));
+            const __m256d vstep_ds   = _mm256_blendv_pd(vcross_ds, vds_ev, m_ev);
+            const __m256d vstep_dtau = _mm256_blendv_pd(vdtau, vdt_ev, m_ev);
+
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vstep_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vstep_ds, vstep_dtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx = _mm256_fmadd_pd(vstep_ds, vdx, vx);
+            const __m256d vny = _mm256_fmadd_pd(vstep_ds, vdy, vy);
+            const __m256d vnz = _mm256_fmadd_pd(vstep_ds, vdz, vz);
+
+            double nx_a[4], ny_a[4], nz_a[4], tau_n[4];
+            _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+            _mm256_storeu_pd(tau_n, vtau_next);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int iz_a[4] = { iz0, iz1, iz2, iz3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = ev_mask | dead_bits;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                if (ev_mask & bit) {
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                    tau[k] = 0.0;
+                    status_out[k] = (dead_bits & bit) ? 2 : 1;
+                } else {
+                    tau[k] = tau_n[k];
+                    const int tq = tq_arr[k];
+                    if (tq) { if (nz_a[k] < 0.0) nz_a[k] = 0.0; }
+                    else    { if (nz_a[k] > 0.0) nz_a[k] = 0.0; }
+                    const int is_eq = ((ct2_zero_bits & bit) != 0) && (icr[k] == (tq ? 4 : 3));
+                    if (is_eq) {
+                        nz_a[k] = 0.0;
+                        if (mirror_eq) rdz[k] = fabs(rdz[k]);
+                    }
+                    const int c = icr[k];
+                    if (c == 1) {
+                        if (ix_a[k] > 1) { ix_a[k] -= 1; ic_a[k] -= 1; }
+                        else {
+                            const double d = 1.0 - margin_small;
+                            nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else if (c == 2) {
+                        if (ix_a[k] < nx) { ix_a[k] += 1; ic_a[k] += 1; }
+                        else {
+                            const double d = 1.0 + margin_small;
+                            nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 2; stop_mask |= bit;
+                        }
+                    } else if (c == 3) {
+                        if (iy_a[k] > 1) { iy_a[k] -= 1; ic_a[k] -= nx; }
+                        else {
+                            const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                            const double d = margin_small * nz_a[k] / rc;
+                            nx_a[k] -= nx_a[k] * d; ny_a[k] -= ny_a[k] * d; nz_a[k] += margin_small * rc;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else if (c == 4) {
+                        if (is_eq && mirror_eq) { /* stay */ }
+                        else if (iy_a[k] < ny) { iy_a[k] += 1; ic_a[k] += nx; }
+                        else {
+                            const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                            const double d = margin_small * nz_a[k] / rc;
+                            nx_a[k] += nx_a[k] * d; ny_a[k] += ny_a[k] * d; nz_a[k] -= margin_small * rc;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else if (c == 5) {
+                        if (iz_a[k] > 1) { iz_a[k] -= 1; ic_a[k] -= nxy; }
+                        else if (cyclic_phi) { iz_a[k] = nz; ic_a[k] += (nz - 1) * nxy; }
+                        else {
+                            const double ox = nx_a[k], oy = ny_a[k];
+                            nx_a[k] = ox + margin_small * oy; ny_a[k] = oy - margin_small * ox;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else {
+                        if (iz_a[k] < nz) { iz_a[k] += 1; ic_a[k] += nxy; }
+                        else if (cyclic_phi) { iz_a[k] = 1; ic_a[k] -= (nz - 1) * nxy; }
+                        else {
+                            const double ox = nx_a[k], oy = ny_a[k];
+                            nx_a[k] = ox - margin_small * oy; ny_a[k] = oy + margin_small * ox;
+                            ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    }
+                    if (dead_bits & bit) status_out[k] = 2;
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                }
+            }
+            return stop_mask;
+        }
+    }
+    _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+    _mm256_storeu_pd(ener, vener);
+    if (scat_mode == 5) {
+        _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+        _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+    }
+    _mm256_storeu_pd(tau, vtau);
+    ix[0] = ix0; ix[1] = ix1; ix[2] = ix2; ix[3] = ix3;
+    iy[0] = iy0; iy[1] = iy1; iy[2] = iy2; iy[3] = iy3;
+    iz[0] = iz0; iz[1] = iz1; iz[2] = iz2; iz[3] = iz3;
+    icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+    return 0;
+#else
+    (void)nx; (void)ny; (void)nz; (void)nspec; (void)scat_mode; (void)mirror_eq; (void)cyclic_phi;
+    (void)rsq; (void)th; (void)ph; (void)topq; (void)dustdens; (void)cell_cache;
+    (void)pu1_in; (void)pu2_in; (void)tbuf; (void)rx; (void)ry; (void)rz;
+    (void)rdx; (void)rdy; (void)rdz; (void)dxy2; (void)dz2; (void)ener; (void)ener_lim;
+    (void)pe; (void)pq; (void)pu; (void)pv; (void)tau; (void)taupath;
+    (void)icell; (void)ix; (void)iy; (void)iz;
+    status_out[0] = 4; status_out[1] = 4; status_out[2] = 4; status_out[3] = 4;
+    return 15;
+#endif
+}
+
+
+int radmc_mc_scat4_spher2d_avx2(
+    int nx, int ny, int nspec, int scat_mode, int mirror_eq,
+    const double * __restrict rsq,
+    const double * __restrict th,
+    const int * __restrict topq,
+    const double * __restrict dustdens,
+    const double * __restrict cell_cache,
+    const double * __restrict pu1_in,
+    const double * __restrict pu2_in,
+    double * __restrict tbuf,
+    double * __restrict rx, double * __restrict ry, double * __restrict rz,
+    const double * __restrict rdx, const double * __restrict rdy, double * __restrict rdz,
+    const double * __restrict dxy2, const double * __restrict dz2,
+    double * __restrict ener, const double * __restrict ener_lim,
+    double * __restrict pe, double * __restrict pq, double * __restrict pu, double * __restrict pv,
+    double * __restrict tau, const double * __restrict taupath,
+    int * __restrict icell, int * __restrict ix, int * __restrict iy,
+    int * __restrict status_out)
+{
+    const double margin_small = 5.0e-12;
+    status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
+
+#ifdef __AVX2__
+    const __m256d vzero = _mm256_setzero_pd();
+    const __m256d vone  = _mm256_set1_pd(1.0);
+    const __m256d vtwo  = _mm256_set1_pd(2.0);
+    const __m256d v1e50 = _mm256_set1_pd(1.0e50);
+
+    __m256d vx       = _mm256_loadu_pd(rx);
+    __m256d vy       = _mm256_loadu_pd(ry);
+    __m256d vz       = _mm256_loadu_pd(rz);
+    const __m256d vdx   = _mm256_loadu_pd(rdx);
+    const __m256d vdy   = _mm256_loadu_pd(rdy);
+    __m256d vdz         = _mm256_loadu_pd(rdz);
+    const __m256d vdxy2 = _mm256_loadu_pd(dxy2);
+    const __m256d vdz2  = _mm256_loadu_pd(dz2);
+    __m256d vener       = _mm256_loadu_pd(ener);
+    const __m256d vener_lim = _mm256_loadu_pd(ener_lim);
+    __m256d vpe = (scat_mode == 5) ? _mm256_loadu_pd(pe) : vzero;
+    __m256d vpq = (scat_mode == 5) ? _mm256_loadu_pd(pq) : vzero;
+    __m256d vpu = (scat_mode == 5) ? _mm256_loadu_pd(pu) : vzero;
+    __m256d vpv = (scat_mode == 5) ? _mm256_loadu_pd(pv) : vzero;
+    __m256d vtau        = _mm256_loadu_pd(tau);
+    const __m256d vtaupath = _mm256_loadu_pd(taupath);
+
+    __m256d vpu1[4], vpu2[4];
+    if (scat_mode >= 4) {
+        for (int k = 0; k < 4; ++k) {
+            vpu1[k] = _mm256_loadu_pd(pu1_in + k * 4);
+            vpu2[k] = (nspec == 2) ? _mm256_loadu_pd(pu2_in + k * 4) : vzero;
+        }
+    }
+
+    int ic0 = icell[0], ic1 = icell[1], ic2 = icell[2], ic3 = icell[3];
+    int ix0 = ix[0], ix1 = ix[1], ix2 = ix[2], ix3 = ix[3];
+    int iy0 = iy[0], iy1 = iy[1], iy2 = iy[2], iy3 = iy[3];
+
+    for (int step = 0; step < 100000; ++step) {
+        const __m256d vxy2   = _mm256_fmadd_pd(vx, vx, _mm256_mul_pd(vy, vy));
+        const __m256d vz2    = _mm256_mul_pd(vz, vz);
+        const __m256d vr02   = _mm256_add_pd(vxy2, vz2);
+        const __m256d vxydot = _mm256_fmadd_pd(vx, vdx, _mm256_mul_pd(vy, vdy));
+        const __m256d vzdz   = _mm256_mul_pd(vz, vdz);
+        const __m256d vx0dot = _mm256_add_pd(vxydot, vzdz);
+        const __m256d vbase  = _mm256_fmsub_pd(vx0dot, vx0dot, vr02);
+        const __m256d vnx0d  = _mm256_sub_pd(vzero, vx0dot);
+
+        const __m256d vrsq_in  = _mm256_set_pd(rsq[ix3 - 1], rsq[ix2 - 1], rsq[ix1 - 1], rsq[ix0 - 1]);
+        const __m256d vrsq_out = _mm256_set_pd(rsq[ix3],     rsq[ix2],     rsq[ix1],     rsq[ix0]);
+        const __m256d vdet_in  = _mm256_add_pd(vbase, vrsq_in);
+        const __m256d vdet_out = _mm256_add_pd(vbase, vrsq_out);
+        const __m256d m_hit_in = _mm256_and_pd(
+            _mm256_cmp_pd(vx0dot, vzero, _CMP_LT_OQ),
+            _mm256_cmp_pd(vdet_in, vzero, _CMP_GT_OQ));
+        const __m256d m_out_pos = _mm256_cmp_pd(vdet_out, vzero, _CMP_GT_OQ);
+        const __m256d vdet_r = _mm256_blendv_pd(vdet_out, vdet_in, m_hit_in);
+        const __m256d vsq_r  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet_r));
+        const __m256d vds_in  = _mm256_max_pd(vzero, _mm256_sub_pd(vnx0d, vsq_r));
+        const __m256d vds_out = _mm256_max_pd(vzero,
+            _mm256_blendv_pd(vnx0d, _mm256_add_pd(vnx0d, vsq_r), m_out_pos));
+        __m256d vcross_ds = _mm256_blendv_pd(vds_out, vds_in, m_hit_in);
+
+        const int hit_in_bits = _mm256_movemask_pd(m_hit_in);
+        int icr[4] = {
+            (hit_in_bits & 1) ? 1 : 2, (hit_in_bits & 2) ? 1 : 2,
+            (hit_in_bits & 4) ? 1 : 2, (hit_in_bits & 8) ? 1 : 2
+        };
+
+        const __m256d tr0 = _mm256_loadu_pd(th + (size_t)(iy0 - 1) * 4);
+        const __m256d tr1 = _mm256_loadu_pd(th + (size_t)(iy1 - 1) * 4);
+        const __m256d tr2 = _mm256_loadu_pd(th + (size_t)(iy2 - 1) * 4);
+        const __m256d tr3 = _mm256_loadu_pd(th + (size_t)(iy3 - 1) * 4);
+        const __m256d tt0 = _mm256_unpacklo_pd(tr0, tr1);
+        const __m256d tt1 = _mm256_unpackhi_pd(tr0, tr1);
+        const __m256d tt2 = _mm256_unpacklo_pd(tr2, tr3);
+        const __m256d tt3 = _mm256_unpackhi_pd(tr2, tr3);
+        const __m256d vst2_1 = _mm256_permute2f128_pd(tt0, tt2, 0x20);
+        const __m256d vct2_1 = _mm256_permute2f128_pd(tt1, tt3, 0x20);
+        const __m256d vst2_2 = _mm256_permute2f128_pd(tt0, tt2, 0x31);
+        const __m256d vct2_2 = _mm256_permute2f128_pd(tt1, tt3, 0x31);
+        const int tq_arr[4] = { topq[iy0 - 1], topq[iy1 - 1], topq[iy2 - 1], topq[iy3 - 1] };
+
+        const __m256d m_ct2_zero = _mm256_cmp_pd(vct2_2, vzero, _CMP_EQ_OQ);
+        const int ct2_zero_bits  = _mm256_movemask_pd(m_ct2_zero);
+        if (ct2_zero_bits) {
+            const __m256d m_dz_nz  = _mm256_cmp_pd(vdz, vzero, _CMP_NEQ_OQ);
+            const __m256d vdz_safe = _mm256_blendv_pd(vone, vdz, m_dz_nz);
+            const __m256d vds_eq   = _mm256_div_pd(_mm256_sub_pd(vzero, vz), vdz_safe);
+            const __m256d m_eq_hit = _mm256_and_pd(
+                _mm256_and_pd(m_ct2_zero, m_dz_nz),
+                _mm256_and_pd(_mm256_cmp_pd(vds_eq, vzero, _CMP_GT_OQ),
+                              _mm256_cmp_pd(vds_eq, vcross_ds, _CMP_LT_OQ)));
+            const int eq_bits = _mm256_movemask_pd(m_eq_hit);
+            if (eq_bits) {
+                vcross_ds = _mm256_blendv_pd(vcross_ds, vds_eq, m_eq_hit);
+                const int zneg_bits = _mm256_movemask_pd(_mm256_cmp_pd(vz, vzero, _CMP_LT_OQ));
+                for (int k = 0; k < 4; ++k) if (eq_bits & (1 << k)) icr[k] = (zneg_bits & (1 << k)) ? 3 : 4;
+            }
+        }
+        {
+            const __m256d vpa  = _mm256_fmsub_pd(vct2_1, vdxy2, _mm256_mul_pd(vst2_1, vdz2));
+            const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
+            const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
+            const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
+            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
+            const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
+            const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
+            const __m256d vqa  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, vhb), vcross_ds, vlhs);
+            const __m256d m_a  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_and_pd(m_hb_lt, _mm256_cmp_pd(vpc, vzero, _CMP_GT_OQ))),
+                _mm256_or_pd(m_big, _mm256_or_pd(_mm256_cmp_pd(vlhs, vzero, _CMP_LT_OQ), _mm256_cmp_pd(vqa, vzero, _CMP_LE_OQ))));
+            const __m256d vrhs = _mm256_sub_pd(_mm256_sub_pd(vzero, _mm256_mul_pd(vpa, vcross_ds)), vhb);
+            const __m256d vqb  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, _mm256_mul_pd(vtwo, vhb)), vcross_ds, vpc);
+            const __m256d m_b  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_andnot_pd(m_hb_lt, _mm256_cmp_pd(vpa, vzero, _CMP_LT_OQ))),
+                _mm256_or_pd(m_big, _mm256_and_pd(_mm256_cmp_pd(vrhs, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vqb, vzero, _CMP_LE_OQ))));
+            const __m256d m_c1 = _mm256_or_pd(m_a, m_b);
+            if (_mm256_movemask_pd(m_c1)) {
+                const __m256d vsq  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet));
+                const __m256d vnum = _mm256_blendv_pd(_mm256_sub_pd(vzero, _mm256_add_pd(vhb, vsq)), vpc, m_a);
+                const __m256d vden = _mm256_blendv_pd(vpa, _mm256_sub_pd(vsq, vhb), m_a);
+                const __m256d vds1 = _mm256_div_pd(vnum, _mm256_blendv_pd(vone, vden, m_c1));
+                const __m256d m_win = _mm256_and_pd(m_c1, _mm256_cmp_pd(vds1, vcross_ds, _CMP_LT_OQ));
+                const int wbits = _mm256_movemask_pd(m_win);
+                if (wbits) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vds1, m_win);
+                    for (int k = 0; k < 4; ++k) if (wbits & (1 << k)) icr[k] = tq_arr[k] ? 3 : 4;
+                }
+            }
+        }
+        if (ct2_zero_bits != 15) {
+            const __m256d vpa  = _mm256_fmsub_pd(vct2_2, vdxy2, _mm256_mul_pd(vst2_2, vdz2));
+            const __m256d vhb  = _mm256_fmsub_pd(vct2_2, vxydot, _mm256_mul_pd(vst2_2, vzdz));
+            const __m256d vpc  = _mm256_fmsub_pd(vct2_2, vxy2, _mm256_mul_pd(vst2_2, vz2));
+            const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
+            const __m256d m_ok = _mm256_andnot_pd(m_ct2_zero, _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_hb_gt = _mm256_cmp_pd(vhb, vzero, _CMP_GT_OQ);
+            const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
+            const __m256d vlhs = _mm256_sub_pd(_mm256_sub_pd(vzero, vpc), _mm256_mul_pd(vcross_ds, vhb));
+            const __m256d vqa  = _mm256_fmsub_pd(_mm256_fmadd_pd(vpa, vcross_ds, vhb), vcross_ds, vlhs);
+            const __m256d m_a  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_and_pd(m_hb_gt, _mm256_cmp_pd(vpc, vzero, _CMP_LT_OQ))),
+                _mm256_or_pd(m_big, _mm256_or_pd(_mm256_cmp_pd(vlhs, vzero, _CMP_LT_OQ), _mm256_cmp_pd(vqa, vzero, _CMP_GE_OQ))));
+            const __m256d vrhs = _mm256_fmadd_pd(vpa, vcross_ds, vhb);
+            const __m256d vqb  = _mm256_fmadd_pd(_mm256_fmadd_pd(vpa, vcross_ds, _mm256_mul_pd(vtwo, vhb)), vcross_ds, vpc);
+            const __m256d m_b  = _mm256_and_pd(_mm256_and_pd(m_ok, _mm256_andnot_pd(m_hb_gt, _mm256_cmp_pd(vpa, vzero, _CMP_GT_OQ))),
+                _mm256_or_pd(m_big, _mm256_and_pd(_mm256_cmp_pd(vrhs, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vqb, vzero, _CMP_GE_OQ))));
+            const __m256d m_c2 = _mm256_or_pd(m_a, m_b);
+            if (_mm256_movemask_pd(m_c2)) {
+                const __m256d vsq  = _mm256_sqrt_pd(_mm256_max_pd(vzero, vdet));
+                const __m256d vnum = _mm256_blendv_pd(_mm256_sub_pd(vsq, vhb), _mm256_sub_pd(vzero, vpc), m_a);
+                const __m256d vden = _mm256_blendv_pd(vpa, _mm256_add_pd(vhb, vsq), m_a);
+                const __m256d vds2 = _mm256_div_pd(vnum, _mm256_blendv_pd(vone, vden, m_c2));
+                const __m256d m_win = _mm256_and_pd(m_c2, _mm256_cmp_pd(vds2, vcross_ds, _CMP_LT_OQ));
+                const int wbits = _mm256_movemask_pd(m_win);
+                if (wbits) {
+                    vcross_ds = _mm256_blendv_pd(vcross_ds, vds2, m_win);
+                    for (int k = 0; k < 4; ++k) if (wbits & (1 << k)) icr[k] = tq_arr[k] ? 4 : 3;
+                }
+            }
+        }
+
+        const size_t c0 = (size_t)(ic0 - 1) * 3, c1 = (size_t)(ic1 - 1) * 3;
+        const size_t c2 = (size_t)(ic2 - 1) * 3, c3 = (size_t)(ic3 - 1) * 3;
+        const __m256d vaa   = _mm256_set_pd(cell_cache[c3],     cell_cache[c2],     cell_cache[c1],     cell_cache[c0]);
+        const __m256d vas   = _mm256_set_pd(cell_cache[c3 + 1], cell_cache[c2 + 1], cell_cache[c1 + 1], cell_cache[c0 + 1]);
+        const __m256d vinvv = _mm256_set_pd(cell_cache[c3 + 2], cell_cache[c2 + 2], cell_cache[c1 + 2], cell_cache[c0 + 2]);
+
+        const __m256d vdtau     = _mm256_mul_pd(vas, vcross_ds);
+        const __m256d vtau_next = _mm256_add_pd(vtau, vdtau);
+        const __m256d m_ev      = _mm256_cmp_pd(vtau_next, vtaupath, _CMP_GE_OQ);
+        const int ev_mask       = _mm256_movemask_pd(m_ev);
+        const int ic_a_cur[4]   = { ic0, ic1, ic2, ic3 };
+
+        if (ev_mask == 0) {
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vcross_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vcross_ds, vdtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx = _mm256_fmadd_pd(vcross_ds, vdx, vx);
+            const __m256d vny = _mm256_fmadd_pd(vcross_ds, vdy, vy);
+            const __m256d vnz = _mm256_fmadd_pd(vcross_ds, vdz, vz);
+            vtau = vtau_next;
+
+            double nx_a[4], ny_a[4], nz_a[4];
+            _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = dead_bits, dz_changed = 0, pos_changed = 0;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                const int tq = tq_arr[k];
+                if (tq) { if (nz_a[k] < 0.0) { nz_a[k] = 0.0; pos_changed = 1; } }
+                else    { if (nz_a[k] > 0.0) { nz_a[k] = 0.0; pos_changed = 1; } }
+                const int is_eq = ((ct2_zero_bits & bit) != 0) && (icr[k] == (tq ? 4 : 3));
+                if (is_eq) {
+                    nz_a[k] = 0.0; pos_changed = 1;
+                    if (mirror_eq) { rdz[k] = fabs(rdz[k]); dz_changed = 1; }
+                }
+                const int c = icr[k];
+                if (c == 1) {
+                    if (ix_a[k] > 1) { ix_a[k] -= 1; ic_a[k] -= 1; }
+                    else {
+                        const double d = 1.0 - margin_small;
+                        nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                        ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else if (c == 2) {
+                    if (ix_a[k] < nx) { ix_a[k] += 1; ic_a[k] += 1; }
+                    else {
+                        const double d = 1.0 + margin_small;
+                        nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                        ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 2; stop_mask |= bit;
+                    }
+                } else if (c == 3) {
+                    if (iy_a[k] > 1) { iy_a[k] -= 1; ic_a[k] -= nx; }
+                    else {
+                        const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                        const double d = margin_small * nz_a[k] / rc;
+                        nx_a[k] -= nx_a[k] * d; ny_a[k] -= ny_a[k] * d; nz_a[k] += margin_small * rc;
+                        ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                } else {
+                    if (is_eq && mirror_eq) { /* stay */ }
+                    else if (iy_a[k] < ny) { iy_a[k] += 1; ic_a[k] += nx; }
+                    else {
+                        const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                        const double d = margin_small * nz_a[k] / rc;
+                        nx_a[k] += nx_a[k] * d; ny_a[k] += ny_a[k] * d; nz_a[k] -= margin_small * rc;
+                        ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                        status_out[k] = 3; stop_mask |= bit;
+                    }
+                }
+                if (dead_bits & bit) status_out[k] = 2;
+            }
+
+            if (stop_mask != 0) {
+                for (int k = 0; k < 4; ++k) {
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; icell[k] = ic_a[k];
+                }
+                _mm256_storeu_pd(ener, vener);
+                if (scat_mode == 5) {
+                    _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                    _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+                }
+                _mm256_storeu_pd(tau, vtau);
+                return stop_mask;
+            }
+            if (pos_changed) {
+                vx = _mm256_loadu_pd(nx_a); vy = _mm256_loadu_pd(ny_a); vz = _mm256_loadu_pd(nz_a);
+            } else {
+                vx = vnx; vy = vny; vz = vnz;
+            }
+            if (dz_changed) vdz = _mm256_loadu_pd(rdz);
+            ix0 = ix_a[0]; ix1 = ix_a[1]; ix2 = ix_a[2]; ix3 = ix_a[3];
+            iy0 = iy_a[0]; iy1 = iy_a[1]; iy2 = iy_a[2]; iy3 = iy_a[3];
+            ic0 = ic_a[0]; ic1 = ic_a[1]; ic2 = ic_a[2]; ic3 = ic_a[3];
+        } else {
+            const __m256d vdt_ev  = _mm256_sub_pd(vtaupath, vtau);
+            const __m256d vds_ev  = _mm256_div_pd(vdt_ev, _mm256_max_pd(vas, _mm256_set1_pd(1.0e-300)));
+            const __m256d vstep_ds   = _mm256_blendv_pd(vcross_ds, vds_ev, m_ev);
+            const __m256d vstep_dtau = _mm256_blendv_pd(vdtau, vdt_ev, m_ev);
+
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vstep_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vstep_ds, vstep_dtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx = _mm256_fmadd_pd(vstep_ds, vdx, vx);
+            const __m256d vny = _mm256_fmadd_pd(vstep_ds, vdy, vy);
+            const __m256d vnz = _mm256_fmadd_pd(vstep_ds, vdz, vz);
+
+            double nx_a[4], ny_a[4], nz_a[4], tau_n[4];
+            _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+            _mm256_storeu_pd(tau_n, vtau_next);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = ev_mask | dead_bits;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                if (ev_mask & bit) {
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; icell[k] = ic_a[k];
+                    tau[k] = 0.0;
+                    status_out[k] = (dead_bits & bit) ? 2 : 1;
+                } else {
+                    tau[k] = tau_n[k];
+                    const int tq = tq_arr[k];
+                    if (tq) { if (nz_a[k] < 0.0) nz_a[k] = 0.0; }
+                    else    { if (nz_a[k] > 0.0) nz_a[k] = 0.0; }
+                    const int is_eq = ((ct2_zero_bits & bit) != 0) && (icr[k] == (tq ? 4 : 3));
+                    if (is_eq) {
+                        nz_a[k] = 0.0;
+                        if (mirror_eq) rdz[k] = fabs(rdz[k]);
+                    }
+                    const int c = icr[k];
+                    if (c == 1) {
+                        if (ix_a[k] > 1) { ix_a[k] -= 1; ic_a[k] -= 1; }
+                        else {
+                            const double d = 1.0 - margin_small;
+                            nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                            ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else if (c == 2) {
+                        if (ix_a[k] < nx) { ix_a[k] += 1; ic_a[k] += 1; }
+                        else {
+                            const double d = 1.0 + margin_small;
+                            nx_a[k] *= d; ny_a[k] *= d; nz_a[k] *= d;
+                            ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 2; stop_mask |= bit;
+                        }
+                    } else if (c == 3) {
+                        if (iy_a[k] > 1) { iy_a[k] -= 1; ic_a[k] -= nx; }
+                        else {
+                            const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                            const double d = margin_small * nz_a[k] / rc;
+                            nx_a[k] -= nx_a[k] * d; ny_a[k] -= ny_a[k] * d; nz_a[k] += margin_small * rc;
+                            ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    } else {
+                        if (is_eq && mirror_eq) { /* stay */ }
+                        else if (iy_a[k] < ny) { iy_a[k] += 1; ic_a[k] += nx; }
+                        else {
+                            const double rc = sqrt(nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k]);
+                            const double d = margin_small * nz_a[k] / rc;
+                            nx_a[k] += nx_a[k] * d; ny_a[k] += ny_a[k] * d; nz_a[k] -= margin_small * rc;
+                            ix_a[k] = -1; iy_a[k] = -1; ic_a[k] = 0;
+                            status_out[k] = 3; stop_mask |= bit;
+                        }
+                    }
+                    if (dead_bits & bit) status_out[k] = 2;
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; icell[k] = ic_a[k];
+                }
+            }
+            return stop_mask;
+        }
+    }
+    _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+    _mm256_storeu_pd(ener, vener);
+    if (scat_mode == 5) {
+        _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+        _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+    }
+    _mm256_storeu_pd(tau, vtau);
+    ix[0] = ix0; ix[1] = ix1; ix[2] = ix2; ix[3] = ix3;
+    iy[0] = iy0; iy[1] = iy1; iy[2] = iy2; iy[3] = iy3;
+    icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+    return 0;
+#else
+    (void)nx; (void)ny; (void)nspec; (void)scat_mode; (void)mirror_eq;
+    (void)rsq; (void)th; (void)topq; (void)dustdens; (void)cell_cache;
+    (void)pu1_in; (void)pu2_in; (void)tbuf; (void)rx; (void)ry; (void)rz;
+    (void)rdx; (void)rdy; (void)rdz; (void)dxy2; (void)dz2; (void)ener; (void)ener_lim;
+    (void)pe; (void)pq; (void)pu; (void)pv; (void)tau; (void)taupath;
+    (void)icell; (void)ix; (void)iy;
+    status_out[0] = 4; status_out[1] = 4; status_out[2] = 4; status_out[3] = 4;
+    return 15;
+#endif
+}
+
+
+int radmc_mc_scat4_cart_reg_avx2(
+    int nx, int ny, int nz, int nspec, int scat_mode,
+    const double * __restrict xi_x,
+    const double * __restrict xi_y,
+    const double * __restrict xi_z,
+    const double * __restrict dustdens,
+    const double * __restrict cell_cache,
+    const double * __restrict pu1_in,
+    const double * __restrict pu2_in,
+    double * __restrict tbuf,
+    double * __restrict rx, double * __restrict ry, double * __restrict rz,
+    const double * __restrict rdx, const double * __restrict rdy, const double * __restrict rdz,
+    const double * __restrict invdx, const double * __restrict invdy, const double * __restrict invdz,
+    double * __restrict ener, const double * __restrict ener_lim,
+    double * __restrict pe, double * __restrict pq, double * __restrict pu, double * __restrict pv,
+    double * __restrict tau, const double * __restrict taupath,
+    int * __restrict icell, int * __restrict ix, int * __restrict iy, int * __restrict iz,
+    int * __restrict status_out)
+{
+    status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
+
+#ifdef __AVX2__
+    const __m256d vzero = _mm256_setzero_pd();
+    const __m256d v1e99 = _mm256_set1_pd(1.0e99);
+    const int nxy = nx * ny;
+
+    __m256d vx = _mm256_loadu_pd(rx);
+    __m256d vy = _mm256_loadu_pd(ry);
+    __m256d vz = _mm256_loadu_pd(rz);
+    const __m256d vdx    = _mm256_loadu_pd(rdx);
+    const __m256d vdy    = _mm256_loadu_pd(rdy);
+    const __m256d vdz    = _mm256_loadu_pd(rdz);
+    const __m256d vinvdx = _mm256_loadu_pd(invdx);
+    const __m256d vinvdy = _mm256_loadu_pd(invdy);
+    const __m256d vinvdz = _mm256_loadu_pd(invdz);
+    __m256d vener        = _mm256_loadu_pd(ener);
+    const __m256d vener_lim = _mm256_loadu_pd(ener_lim);
+    __m256d vpe = (scat_mode == 5) ? _mm256_loadu_pd(pe) : vzero;
+    __m256d vpq = (scat_mode == 5) ? _mm256_loadu_pd(pq) : vzero;
+    __m256d vpu = (scat_mode == 5) ? _mm256_loadu_pd(pu) : vzero;
+    __m256d vpv = (scat_mode == 5) ? _mm256_loadu_pd(pv) : vzero;
+    __m256d vtau         = _mm256_loadu_pd(tau);
+    const __m256d vtaupath = _mm256_loadu_pd(taupath);
+
+    __m256d vpu1[4], vpu2[4];
+    if (scat_mode >= 4) {
+        for (int k = 0; k < 4; ++k) {
+            vpu1[k] = _mm256_loadu_pd(pu1_in + k * 4);
+            vpu2[k] = (nspec == 2) ? _mm256_loadu_pd(pu2_in + k * 4) : vzero;
+        }
+    }
+
+    const __m256d m_dx_pos = _mm256_cmp_pd(vdx, vzero, _CMP_GT_OQ);
+    const __m256d m_dy_pos = _mm256_cmp_pd(vdy, vzero, _CMP_GT_OQ);
+    const __m256d m_dz_pos = _mm256_cmp_pd(vdz, vzero, _CMP_GT_OQ);
+    const __m256d m_dx_nz  = _mm256_cmp_pd(vdx, vzero, _CMP_NEQ_OQ);
+    const __m256d m_dy_nz  = _mm256_cmp_pd(vdy, vzero, _CMP_NEQ_OQ);
+    const __m256d m_dz_nz  = _mm256_cmp_pd(vdz, vzero, _CMP_NEQ_OQ);
+    const int dx_pos_bits  = _mm256_movemask_pd(m_dx_pos);
+    const int dy_pos_bits  = _mm256_movemask_pd(m_dy_pos);
+    const int dz_pos_bits  = _mm256_movemask_pd(m_dz_pos);
+
+    int ic0 = icell[0], ic1 = icell[1], ic2 = icell[2], ic3 = icell[3];
+    int ix0 = ix[0], ix1 = ix[1], ix2 = ix[2], ix3 = ix[3];
+    int iy0 = iy[0], iy1 = iy[1], iy2 = iy[2], iy3 = iy[3];
+    int iz0 = iz[0], iz1 = iz[1], iz2 = iz[2], iz3 = iz[3];
+
+    for (int step = 0; step < 100000; ++step) {
+        const __m256d vx1 = _mm256_set_pd(xi_x[ix3 - 1], xi_x[ix2 - 1], xi_x[ix1 - 1], xi_x[ix0 - 1]);
+        const __m256d vx2 = _mm256_set_pd(xi_x[ix3],     xi_x[ix2],     xi_x[ix1],     xi_x[ix0]);
+        const __m256d vy1 = _mm256_set_pd(xi_y[iy3 - 1], xi_y[iy2 - 1], xi_y[iy1 - 1], xi_y[iy0 - 1]);
+        const __m256d vy2 = _mm256_set_pd(xi_y[iy3],     xi_y[iy2],     xi_y[iy1],     xi_y[iy0]);
+        const __m256d vz1 = _mm256_set_pd(xi_z[iz3 - 1], xi_z[iz2 - 1], xi_z[iz1 - 1], xi_z[iz0 - 1]);
+        const __m256d vz2 = _mm256_set_pd(xi_z[iz3],     xi_z[iz2],     xi_z[iz1],     xi_z[iz0]);
+
+        const __m256d vtx = _mm256_blendv_pd(vx1, vx2, m_dx_pos);
+        const __m256d vty = _mm256_blendv_pd(vy1, vy2, m_dy_pos);
+        const __m256d vtz = _mm256_blendv_pd(vz1, vz2, m_dz_pos);
+
+        const __m256d vdsx = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vtx, vx), vinvdx), m_dx_nz);
+        const __m256d vdsy = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vty, vy), vinvdy), m_dy_nz);
+        const __m256d vdsz = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vtz, vz), vinvdz), m_dz_nz);
+
+        const __m256d m_tie = _mm256_or_pd(
+            _mm256_cmp_pd(vdsx, vdsy, _CMP_EQ_OQ),
+            _mm256_or_pd(_mm256_cmp_pd(vdsx, vdsz, _CMP_EQ_OQ),
+                         _mm256_cmp_pd(vdsy, vdsz, _CMP_EQ_OQ)));
+        const int tie_bits = _mm256_movemask_pd(m_tie);
+        if (__builtin_expect(tie_bits != 0, 0)) {
+            _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+            _mm256_storeu_pd(tau, vtau);
+            ix[0] = ix0; ix[1] = ix1; ix[2] = ix2; ix[3] = ix3;
+            iy[0] = iy0; iy[1] = iy1; iy[2] = iy2; iy[3] = iy3;
+            iz[0] = iz0; iz[1] = iz1; iz[2] = iz2; iz[3] = iz3;
+            icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+            for (int k = 0; k < 4; ++k) if (tie_bits & (1 << k)) status_out[k] = 4;
+            return tie_bits;
+        }
+
+        const __m256d m_x_lt_y  = _mm256_cmp_pd(vdsx, vdsy, _CMP_LT_OQ);
+        const __m256d vdsxy     = _mm256_blendv_pd(vdsy, vdsx, m_x_lt_y);
+        const __m256d m_xy_lt_z = _mm256_cmp_pd(vdsxy, vdsz, _CMP_LT_OQ);
+        const __m256d vds       = _mm256_blendv_pd(vdsz, vdsxy, m_xy_lt_z);
+        const __m256d m_dir_x   = _mm256_and_pd(m_x_lt_y, m_xy_lt_z);
+        const __m256d m_dir_y   = _mm256_andnot_pd(m_x_lt_y, m_xy_lt_z);
+
+        const size_t c0 = (size_t)(ic0 - 1) * 3, c1 = (size_t)(ic1 - 1) * 3;
+        const size_t c2 = (size_t)(ic2 - 1) * 3, c3 = (size_t)(ic3 - 1) * 3;
+        const __m256d vaa   = _mm256_set_pd(cell_cache[c3],     cell_cache[c2],     cell_cache[c1],     cell_cache[c0]);
+        const __m256d vas   = _mm256_set_pd(cell_cache[c3 + 1], cell_cache[c2 + 1], cell_cache[c1 + 1], cell_cache[c0 + 1]);
+        const __m256d vinvv = _mm256_set_pd(cell_cache[c3 + 2], cell_cache[c2 + 2], cell_cache[c1 + 2], cell_cache[c0 + 2]);
+
+        const __m256d vdtau     = _mm256_mul_pd(vas, vds);
+        const __m256d vtau_next = _mm256_add_pd(vtau, vdtau);
+        const __m256d m_ev      = _mm256_cmp_pd(vtau_next, vtaupath, _CMP_GE_OQ);
+        const int ev_mask       = _mm256_movemask_pd(m_ev);
+        const int dirx_bits     = _mm256_movemask_pd(m_dir_x);
+        const int diry_bits     = _mm256_movemask_pd(m_dir_y);
+        const int ic_a_cur[4]   = { ic0, ic1, ic2, ic3 };
+
+        if (ev_mask == 0) {
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vds, vdtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            vx = _mm256_blendv_pd(_mm256_min_pd(vx2, _mm256_max_pd(vx1, _mm256_fmadd_pd(vds, vdx, vx))), vtx, m_dir_x);
+            vy = _mm256_blendv_pd(_mm256_min_pd(vy2, _mm256_max_pd(vy1, _mm256_fmadd_pd(vds, vdy, vy))), vty, m_dir_y);
+            vz = _mm256_blendv_pd(vtz, _mm256_min_pd(vz2, _mm256_max_pd(vz1, _mm256_fmadd_pd(vds, vdz, vz))), m_xy_lt_z);
+            vtau = vtau_next;
+
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int iz_a[4] = { iz0, iz1, iz2, iz3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = dead_bits;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                if (dirx_bits & bit) {
+                    if (dx_pos_bits & bit) {
+                        if (++ix_a[k] > nx) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] += 1;
+                    } else {
+                        if (--ix_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] -= 1;
+                    }
+                } else if (diry_bits & bit) {
+                    if (dy_pos_bits & bit) {
+                        if (++iy_a[k] > ny) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] += nx;
+                    } else {
+                        if (--iy_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] -= nx;
+                    }
+                } else {
+                    if (dz_pos_bits & bit) {
+                        if (++iz_a[k] > nz) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] += nxy;
+                    } else {
+                        if (--iz_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                        else ic_a[k] -= nxy;
+                    }
+                }
+                if (dead_bits & bit) status_out[k] = 2;
+            }
+
+            if (stop_mask != 0) {
+                _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+                _mm256_storeu_pd(ener, vener);
+                if (scat_mode == 5) {
+                    _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                    _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+                }
+                _mm256_storeu_pd(tau, vtau);
+                for (int k = 0; k < 4; ++k) {
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                }
+                return stop_mask;
+            }
+            ix0 = ix_a[0]; ix1 = ix_a[1]; ix2 = ix_a[2]; ix3 = ix_a[3];
+            iy0 = iy_a[0]; iy1 = iy_a[1]; iy2 = iy_a[2]; iy3 = iy_a[3];
+            iz0 = iz_a[0]; iz1 = iz_a[1]; iz2 = iz_a[2]; iz3 = iz_a[3];
+            ic0 = ic_a[0]; ic1 = ic_a[1]; ic2 = ic_a[2]; ic3 = ic_a[3];
+        } else {
+            const __m256d vdt_ev  = _mm256_sub_pd(vtaupath, vtau);
+            const __m256d vds_ev  = _mm256_div_pd(vdt_ev, _mm256_max_pd(vas, _mm256_set1_pd(1.0e-300)));
+            const __m256d vstep_ds   = _mm256_blendv_pd(vds, vds_ev, m_ev);
+            const __m256d vstep_dtau = _mm256_blendv_pd(vdtau, vdt_ev, m_ev);
+
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vstep_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vstep_ds, vstep_dtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx_c = _mm256_blendv_pd(_mm256_min_pd(vx2, _mm256_max_pd(vx1, _mm256_fmadd_pd(vds, vdx, vx))), vtx, m_dir_x);
+            const __m256d vny_c = _mm256_blendv_pd(_mm256_min_pd(vy2, _mm256_max_pd(vy1, _mm256_fmadd_pd(vds, vdy, vy))), vty, m_dir_y);
+            const __m256d vnz_c = _mm256_blendv_pd(vtz, _mm256_min_pd(vz2, _mm256_max_pd(vz1, _mm256_fmadd_pd(vds, vdz, vz))), m_xy_lt_z);
+            const __m256d vnx = _mm256_blendv_pd(vnx_c, _mm256_fmadd_pd(vds_ev, vdx, vx), m_ev);
+            const __m256d vny = _mm256_blendv_pd(vny_c, _mm256_fmadd_pd(vds_ev, vdy, vy), m_ev);
+            const __m256d vnz = _mm256_blendv_pd(vnz_c, _mm256_fmadd_pd(vds_ev, vdz, vz), m_ev);
+
+            _mm256_storeu_pd(rx, vnx); _mm256_storeu_pd(ry, vny); _mm256_storeu_pd(rz, vnz);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+            double tau_n[4];
+            _mm256_storeu_pd(tau_n, vtau_next);
+
+            int ix_a[4] = { ix0, ix1, ix2, ix3 };
+            int iy_a[4] = { iy0, iy1, iy2, iy3 };
+            int iz_a[4] = { iz0, iz1, iz2, iz3 };
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = ev_mask | dead_bits;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                if (ev_mask & bit) {
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                    tau[k] = 0.0;
+                    status_out[k] = (dead_bits & bit) ? 2 : 1;
+                } else {
+                    tau[k] = tau_n[k];
+                    if (dirx_bits & bit) {
+                        if (dx_pos_bits & bit) {
+                            if (++ix_a[k] > nx) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] += 1;
+                        } else {
+                            if (--ix_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] -= 1;
+                        }
+                    } else if (diry_bits & bit) {
+                        if (dy_pos_bits & bit) {
+                            if (++iy_a[k] > ny) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] += nx;
+                        } else {
+                            if (--iy_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] -= nx;
+                        }
+                    } else {
+                        if (dz_pos_bits & bit) {
+                            if (++iz_a[k] > nz) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] += nxy;
+                        } else {
+                            if (--iz_a[k] < 1) { ic_a[k] = 0; ix_a[k] = -1; iy_a[k] = -1; iz_a[k] = -1; status_out[k] = 2; stop_mask |= bit; }
+                            else ic_a[k] -= nxy;
+                        }
+                    }
+                    if (dead_bits & bit) status_out[k] = 2;
+                    ix[k] = ix_a[k]; iy[k] = iy_a[k]; iz[k] = iz_a[k]; icell[k] = ic_a[k];
+                }
+            }
+            return stop_mask;
+        }
+    }
+    _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+    _mm256_storeu_pd(ener, vener);
+    if (scat_mode == 5) {
+        _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+        _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+    }
+    _mm256_storeu_pd(tau, vtau);
+    ix[0] = ix0; ix[1] = ix1; ix[2] = ix2; ix[3] = ix3;
+    iy[0] = iy0; iy[1] = iy1; iy[2] = iy2; iy[3] = iy3;
+    iz[0] = iz0; iz[1] = iz1; iz[2] = iz2; iz[3] = iz3;
+    icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+    return 0;
+#else
+    (void)nx; (void)ny; (void)nz; (void)nspec; (void)scat_mode;
+    (void)xi_x; (void)xi_y; (void)xi_z; (void)dustdens; (void)cell_cache;
+    (void)pu1_in; (void)pu2_in; (void)tbuf; (void)rx; (void)ry; (void)rz;
+    (void)rdx; (void)rdy; (void)rdz; (void)invdx; (void)invdy; (void)invdz;
+    (void)ener; (void)ener_lim; (void)pe; (void)pq; (void)pu; (void)pv;
+    (void)tau; (void)taupath; (void)icell; (void)ix; (void)iy; (void)iz;
+    status_out[0] = 4; status_out[1] = 4; status_out[2] = 4; status_out[3] = 4;
+    return 15;
+#endif
+}
+
+
+int radmc_mc_scat4_cart_amr_avx2(
+    int xdim, int ydim, int zdim, int nspec, int scat_mode,
+    const double * __restrict leaf_bounds,
+    const int * __restrict leaf_info,
+    const double * __restrict node_xc,
+    const int * __restrict node_child,
+    const double * __restrict dustdens,
+    const double * __restrict cell_cache,
+    const double * __restrict pu1_in,
+    const double * __restrict pu2_in,
+    double * __restrict tbuf,
+    double * __restrict rx, double * __restrict ry, double * __restrict rz,
+    const double * __restrict rdx, const double * __restrict rdy, const double * __restrict rdz,
+    const double * __restrict invdx, const double * __restrict invdy, const double * __restrict invdz,
+    double * __restrict ener, const double * __restrict ener_lim,
+    double * __restrict pe, double * __restrict pq, double * __restrict pu, double * __restrict pv,
+    double * __restrict tau, const double * __restrict taupath,
+    int * __restrict icell, int * __restrict status_out)
+{
+    status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
+
+#ifdef __AVX2__
+    const __m256d vzero = _mm256_setzero_pd();
+    const __m256d v1e99 = _mm256_set1_pd(1.0e99);
+
+    __m256d vx = _mm256_loadu_pd(rx);
+    __m256d vy = _mm256_loadu_pd(ry);
+    __m256d vz = _mm256_loadu_pd(rz);
+    const __m256d vdx    = _mm256_loadu_pd(rdx);
+    const __m256d vdy    = _mm256_loadu_pd(rdy);
+    const __m256d vdz    = _mm256_loadu_pd(rdz);
+    const __m256d vinvdx = _mm256_loadu_pd(invdx);
+    const __m256d vinvdy = _mm256_loadu_pd(invdy);
+    const __m256d vinvdz = _mm256_loadu_pd(invdz);
+    __m256d vener        = _mm256_loadu_pd(ener);
+    const __m256d vener_lim = _mm256_loadu_pd(ener_lim);
+    __m256d vpe = (scat_mode == 5) ? _mm256_loadu_pd(pe) : vzero;
+    __m256d vpq = (scat_mode == 5) ? _mm256_loadu_pd(pq) : vzero;
+    __m256d vpu = (scat_mode == 5) ? _mm256_loadu_pd(pu) : vzero;
+    __m256d vpv = (scat_mode == 5) ? _mm256_loadu_pd(pv) : vzero;
+    __m256d vtau         = _mm256_loadu_pd(tau);
+    const __m256d vtaupath = _mm256_loadu_pd(taupath);
+
+    __m256d vpu1[4], vpu2[4];
+    if (scat_mode >= 4) {
+        for (int k = 0; k < 4; ++k) {
+            vpu1[k] = _mm256_loadu_pd(pu1_in + k * 4);
+            vpu2[k] = (nspec == 2) ? _mm256_loadu_pd(pu2_in + k * 4) : vzero;
+        }
+    }
+
+    const __m256d m_dx_pos = _mm256_cmp_pd(vdx, vzero, _CMP_GT_OQ);
+    const __m256d m_dy_pos = _mm256_cmp_pd(vdy, vzero, _CMP_GT_OQ);
+    const __m256d m_dz_pos = _mm256_cmp_pd(vdz, vzero, _CMP_GT_OQ);
+    const __m256d m_dx_nz  = _mm256_cmp_pd(vdx, vzero, _CMP_NEQ_OQ);
+    const __m256d m_dy_nz  = _mm256_cmp_pd(vdy, vzero, _CMP_NEQ_OQ);
+    const __m256d m_dz_nz  = _mm256_cmp_pd(vdz, vzero, _CMP_NEQ_OQ);
+    const int dx_pos_bits  = _mm256_movemask_pd(m_dx_pos);
+    const int dy_pos_bits  = _mm256_movemask_pd(m_dy_pos);
+    const int dz_pos_bits  = _mm256_movemask_pd(m_dz_pos);
+
+    int ic0 = icell[0], ic1 = icell[1], ic2 = icell[2], ic3 = icell[3];
+
+    for (int step = 0; step < 100000; ++step) {
+        const double *b0 = leaf_bounds + (size_t)(ic0 - 1) * 6;
+        const double *b1 = leaf_bounds + (size_t)(ic1 - 1) * 6;
+        const double *b2 = leaf_bounds + (size_t)(ic2 - 1) * 6;
+        const double *b3 = leaf_bounds + (size_t)(ic3 - 1) * 6;
+
+        const __m256d vx1 = _mm256_set_pd(b3[0], b2[0], b1[0], b0[0]);
+        const __m256d vx2 = _mm256_set_pd(b3[1], b2[1], b1[1], b0[1]);
+        const __m256d vy1 = _mm256_set_pd(b3[2], b2[2], b1[2], b0[2]);
+        const __m256d vy2 = _mm256_set_pd(b3[3], b2[3], b1[3], b0[3]);
+        const __m256d vz1 = _mm256_set_pd(b3[4], b2[4], b1[4], b0[4]);
+        const __m256d vz2 = _mm256_set_pd(b3[5], b2[5], b1[5], b0[5]);
+
+        const __m256d vtx = _mm256_blendv_pd(vx1, vx2, m_dx_pos);
+        const __m256d vty = _mm256_blendv_pd(vy1, vy2, m_dy_pos);
+        const __m256d vtz = _mm256_blendv_pd(vz1, vz2, m_dz_pos);
+
+        const __m256d vdsx = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vtx, vx), vinvdx), m_dx_nz);
+        const __m256d vdsy = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vty, vy), vinvdy), m_dy_nz);
+        const __m256d vdsz = _mm256_blendv_pd(v1e99, _mm256_mul_pd(_mm256_sub_pd(vtz, vz), vinvdz), m_dz_nz);
+
+        const __m256d m_tie = _mm256_or_pd(
+            _mm256_cmp_pd(vdsx, vdsy, _CMP_EQ_OQ),
+            _mm256_or_pd(_mm256_cmp_pd(vdsx, vdsz, _CMP_EQ_OQ),
+                         _mm256_cmp_pd(vdsy, vdsz, _CMP_EQ_OQ)));
+        const int tie_bits = _mm256_movemask_pd(m_tie);
+        if (__builtin_expect(tie_bits != 0, 0)) {
+            _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+            _mm256_storeu_pd(tau, vtau);
+            icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+            for (int k = 0; k < 4; ++k) if (tie_bits & (1 << k)) status_out[k] = 4;
+            return tie_bits;
+        }
+
+        const __m256d m_x_lt_y  = _mm256_cmp_pd(vdsx, vdsy, _CMP_LT_OQ);
+        const __m256d vdsxy     = _mm256_blendv_pd(vdsy, vdsx, m_x_lt_y);
+        const __m256d m_xy_lt_z = _mm256_cmp_pd(vdsxy, vdsz, _CMP_LT_OQ);
+        const __m256d vds       = _mm256_blendv_pd(vdsz, vdsxy, m_xy_lt_z);
+        const __m256d m_dir_x   = _mm256_and_pd(m_x_lt_y, m_xy_lt_z);
+        const __m256d m_dir_y   = _mm256_andnot_pd(m_x_lt_y, m_xy_lt_z);
+
+        const size_t c0 = (size_t)(ic0 - 1) * 3, c1 = (size_t)(ic1 - 1) * 3;
+        const size_t c2 = (size_t)(ic2 - 1) * 3, c3 = (size_t)(ic3 - 1) * 3;
+        const __m256d vaa   = _mm256_set_pd(cell_cache[c3],     cell_cache[c2],     cell_cache[c1],     cell_cache[c0]);
+        const __m256d vas   = _mm256_set_pd(cell_cache[c3 + 1], cell_cache[c2 + 1], cell_cache[c1 + 1], cell_cache[c0 + 1]);
+        const __m256d vinvv = _mm256_set_pd(cell_cache[c3 + 2], cell_cache[c2 + 2], cell_cache[c1 + 2], cell_cache[c0 + 2]);
+
+        const __m256d vdtau     = _mm256_mul_pd(vas, vds);
+        const __m256d vtau_next = _mm256_add_pd(vtau, vdtau);
+        const __m256d m_ev      = _mm256_cmp_pd(vtau_next, vtaupath, _CMP_GE_OQ);
+        const int ev_mask       = _mm256_movemask_pd(m_ev);
+        const int dirx_bits     = _mm256_movemask_pd(m_dir_x);
+        const int diry_bits     = _mm256_movemask_pd(m_dir_y);
+        const int ic_a_cur[4]   = { ic0, ic1, ic2, ic3 };
+
+        if (ev_mask == 0) {
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vds, vdtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx = _mm256_blendv_pd(_mm256_min_pd(vx2, _mm256_max_pd(vx1, _mm256_fmadd_pd(vds, vdx, vx))), vtx, m_dir_x);
+            const __m256d vny = _mm256_blendv_pd(_mm256_min_pd(vy2, _mm256_max_pd(vy1, _mm256_fmadd_pd(vds, vdy, vy))), vty, m_dir_y);
+            const __m256d vnz = _mm256_blendv_pd(vtz, _mm256_min_pd(vz2, _mm256_max_pd(vz1, _mm256_fmadd_pd(vds, vdz, vz))), m_xy_lt_z);
+            vtau = vtau_next;
+
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            double nx_a[4], ny_a[4], nz_a[4];
+            int unpacked = 0, pos_nudged = 0, stop_mask = dead_bits;
+
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                const int *info = leaf_info + (size_t)(ic_a[k] - 1) * 10;
+                int idir, ilr, nxt;
+                if (dirx_bits & bit) {
+                    idir = 1;
+                    if (dx_pos_bits & bit) { ilr = 1; nxt = info[5]; } else { ilr = 2; nxt = info[4]; }
+                } else if (diry_bits & bit) {
+                    idir = 2;
+                    if (dy_pos_bits & bit) { ilr = 1; nxt = info[7]; } else { ilr = 2; nxt = info[6]; }
+                } else {
+                    idir = 3;
+                    if (dz_pos_bits & bit) { ilr = 1; nxt = info[9]; } else { ilr = 2; nxt = info[8]; }
+                }
+                if (nxt > 0) {
+                    ic_a[k] = nxt;
+                } else if (nxt == 0) {
+                    ic_a[k] = 0; status_out[k] = 2; stop_mask |= bit;
+                } else {
+                    if (!unpacked) {
+                        _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+                        unpacked = 1;
+                    }
+                    double xk = nx_a[k], yk = ny_a[k], zk = nz_a[k];
+                    ic_a[k] = amr_descend_flat(-nxt, idir, ilr, xdim, ydim, zdim, node_xc, node_child, &xk, &yk, &zk);
+                    if (xk != nx_a[k] || yk != ny_a[k] || zk != nz_a[k]) {
+                        nx_a[k] = xk; ny_a[k] = yk; nz_a[k] = zk; pos_nudged = 1;
+                    }
+                }
+                if (dead_bits & bit) status_out[k] = 2;
+            }
+
+            if (stop_mask != 0) {
+                if (!unpacked) { _mm256_storeu_pd(rx, vnx); _mm256_storeu_pd(ry, vny); _mm256_storeu_pd(rz, vnz); }
+                else { for (int k = 0; k < 4; ++k) { rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k]; } }
+                _mm256_storeu_pd(ener, vener);
+                if (scat_mode == 5) {
+                    _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                    _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+                }
+                _mm256_storeu_pd(tau, vtau);
+                for (int k = 0; k < 4; ++k) icell[k] = ic_a[k];
+                return stop_mask;
+            }
+            if (pos_nudged) { vx = _mm256_loadu_pd(nx_a); vy = _mm256_loadu_pd(ny_a); vz = _mm256_loadu_pd(nz_a); }
+            else            { vx = vnx; vy = vny; vz = vnz; }
+            ic0 = ic_a[0]; ic1 = ic_a[1]; ic2 = ic_a[2]; ic3 = ic_a[3];
+        } else {
+            const __m256d vdt_ev  = _mm256_sub_pd(vtaupath, vtau);
+            const __m256d vds_ev  = _mm256_div_pd(vdt_ev, _mm256_max_pd(vas, _mm256_set1_pd(1.0e-300)));
+            const __m256d vstep_ds   = _mm256_blendv_pd(vds, vds_ev, m_ev);
+            const __m256d vstep_dtau = _mm256_blendv_pd(vdtau, vdt_ev, m_ev);
+
+            __m256d vxpt, vxxt;
+            scat4_compute_attenuation(_mm256_mul_pd(vaa, vstep_ds), &vxpt, &vxxt);
+            scat4_deposit_tbuf(scat_mode, nspec, ic_a_cur, vstep_ds, vstep_dtau, vinvv,
+                               vener, vpe, vxxt, dustdens, vpu1, vpu2, tbuf);
+            vener = _mm256_mul_pd(vener, vxpt);
+            if (scat_mode == 5) {
+                vpe = _mm256_mul_pd(vpe, vxpt); vpq = _mm256_mul_pd(vpq, vxpt);
+                vpu = _mm256_mul_pd(vpu, vxpt); vpv = _mm256_mul_pd(vpv, vxpt);
+            }
+            const int dead_bits = _mm256_movemask_pd(_mm256_cmp_pd(vener, vener_lim, _CMP_LE_OQ));
+
+            const __m256d vnx_c = _mm256_blendv_pd(_mm256_min_pd(vx2, _mm256_max_pd(vx1, _mm256_fmadd_pd(vds, vdx, vx))), vtx, m_dir_x);
+            const __m256d vny_c = _mm256_blendv_pd(_mm256_min_pd(vy2, _mm256_max_pd(vy1, _mm256_fmadd_pd(vds, vdy, vy))), vty, m_dir_y);
+            const __m256d vnz_c = _mm256_blendv_pd(vtz, _mm256_min_pd(vz2, _mm256_max_pd(vz1, _mm256_fmadd_pd(vds, vdz, vz))), m_xy_lt_z);
+            const __m256d vnx = _mm256_blendv_pd(vnx_c, _mm256_fmadd_pd(vds_ev, vdx, vx), m_ev);
+            const __m256d vny = _mm256_blendv_pd(vny_c, _mm256_fmadd_pd(vds_ev, vdy, vy), m_ev);
+            const __m256d vnz = _mm256_blendv_pd(vnz_c, _mm256_fmadd_pd(vds_ev, vdz, vz), m_ev);
+
+            double nx_a[4], ny_a[4], nz_a[4], tau_n[4];
+            _mm256_storeu_pd(nx_a, vnx); _mm256_storeu_pd(ny_a, vny); _mm256_storeu_pd(nz_a, vnz);
+            _mm256_storeu_pd(tau_n, vtau_next);
+            _mm256_storeu_pd(ener, vener);
+            if (scat_mode == 5) {
+                _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+                _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+            }
+
+            int ic_a[4] = { ic0, ic1, ic2, ic3 };
+            int stop_mask = ev_mask | dead_bits;
+            for (int k = 0; k < 4; ++k) {
+                const int bit = 1 << k;
+                if (ev_mask & bit) {
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    icell[k] = ic_a[k];
+                    tau[k] = 0.0;
+                    status_out[k] = (dead_bits & bit) ? 2 : 1;
+                } else {
+                    tau[k] = tau_n[k];
+                    const int *info = leaf_info + (size_t)(ic_a[k] - 1) * 10;
+                    int idir, ilr, nxt;
+                    if (dirx_bits & bit) {
+                        idir = 1;
+                        if (dx_pos_bits & bit) { ilr = 1; nxt = info[5]; } else { ilr = 2; nxt = info[4]; }
+                    } else if (diry_bits & bit) {
+                        idir = 2;
+                        if (dy_pos_bits & bit) { ilr = 1; nxt = info[7]; } else { ilr = 2; nxt = info[6]; }
+                    } else {
+                        idir = 3;
+                        if (dz_pos_bits & bit) { ilr = 1; nxt = info[9]; } else { ilr = 2; nxt = info[8]; }
+                    }
+                    if (nxt > 0) ic_a[k] = nxt;
+                    else if (nxt == 0) { ic_a[k] = 0; status_out[k] = 2; stop_mask |= bit; }
+                    else ic_a[k] = amr_descend_flat(-nxt, idir, ilr, xdim, ydim, zdim, node_xc, node_child,
+                                                    &nx_a[k], &ny_a[k], &nz_a[k]);
+                    if (dead_bits & bit) status_out[k] = 2;
+                    rx[k] = nx_a[k]; ry[k] = ny_a[k]; rz[k] = nz_a[k];
+                    icell[k] = ic_a[k];
+                }
+            }
+            return stop_mask;
+        }
+    }
+    _mm256_storeu_pd(rx, vx); _mm256_storeu_pd(ry, vy); _mm256_storeu_pd(rz, vz);
+    _mm256_storeu_pd(ener, vener);
+    if (scat_mode == 5) {
+        _mm256_storeu_pd(pe, vpe); _mm256_storeu_pd(pq, vpq);
+        _mm256_storeu_pd(pu, vpu); _mm256_storeu_pd(pv, vpv);
+    }
+    _mm256_storeu_pd(tau, vtau);
+    icell[0] = ic0; icell[1] = ic1; icell[2] = ic2; icell[3] = ic3;
+    return 0;
+#else
+    (void)xdim; (void)ydim; (void)zdim; (void)nspec; (void)scat_mode;
+    (void)leaf_bounds; (void)leaf_info; (void)node_xc; (void)node_child;
+    (void)dustdens; (void)cell_cache; (void)pu1_in; (void)pu2_in; (void)tbuf;
+    (void)rx; (void)ry; (void)rz; (void)rdx; (void)rdy; (void)rdz;
+    (void)invdx; (void)invdy; (void)invdz; (void)ener; (void)ener_lim;
+    (void)pe; (void)pq; (void)pu; (void)pv; (void)tau; (void)taupath; (void)icell;
+    status_out[0] = 4; status_out[1] = 4; status_out[2] = 4; status_out[3] = 4;
+    return 15;
+#endif
+}
+
+
