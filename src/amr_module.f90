@@ -119,13 +119,13 @@ end type amr_branch_link
 !         xc(1) is for x-coordinate, xc(2) for y etc.
 !
 type amr_branch
-   integer :: level,id,branchindex,leafindex
+   integer :: level,leafindex
    logical :: leaf
-!   doubleprecision :: xc(3),xi(2,3)
+   integer :: ixyzf(3)
    type(amr_branch_link) :: neighbor(2,3)
    type(amr_branch_link), pointer :: child(:,:,:)
    type(amr_branch), pointer :: parent
-   integer :: parent_slot(3),ixyzf(3)
+   integer :: id,branchindex,parent_slot(3)
 end type amr_branch
 !
 ! ........................................................................
@@ -174,6 +174,7 @@ type(amr_branch_link), allocatable :: amr_grid_branch(:,:,:)
 !
 doubleprecision, allocatable :: amr_finegrid_xi(:,:,:)
 doubleprecision, allocatable :: amr_finegrid_xc(:,:,:)
+doubleprecision, allocatable :: amr_finegrid_invdxi(:,:,:)
 integer :: amr_nxyzfmax 
 !
 ! An array of branches and leafs
@@ -629,6 +630,12 @@ if(ierr.ne.0) then
    write(stdo,*) 'ERROR in AMR Module: Could not allocate amr_finegrid_xc...'
    stop
 endif
+allocate(amr_finegrid_invdxi(1:amr_nxyzfmax,1:3,0:levelmax),STAT=ierr)
+if(ierr.ne.0) then
+   write(stdo,*) 'ERROR in AMR Module: Could not allocate amr_finegrid_invdxi...'
+   stop
+endif
+amr_finegrid_invdxi = 0.d0
 !
 ! Now make this fine grid 
 !
@@ -640,14 +647,23 @@ amr_finegrid_xi(1:nz+1,3,0) = amr_grid_xi(1:nz+1,3)
 do ix=1,nx 
    amr_finegrid_xc(ix,1,0)  = 0.5d0 * ( amr_finegrid_xi(ix,1,0) + &
                                         amr_finegrid_xi(ix+1,1,0) )
+   if(amr_finegrid_xi(ix+1,1,0).ne.amr_finegrid_xi(ix,1,0)) then
+      amr_finegrid_invdxi(ix,1,0) = 1.d0 / ( amr_finegrid_xi(ix+1,1,0) - amr_finegrid_xi(ix,1,0) )
+   endif
 enddo
 do iy=1,ny 
    amr_finegrid_xc(iy,2,0)  = 0.5d0 * ( amr_finegrid_xi(iy,2,0) + &
                                         amr_finegrid_xi(iy+1,2,0) )
+   if(amr_finegrid_xi(iy+1,2,0).ne.amr_finegrid_xi(iy,2,0)) then
+      amr_finegrid_invdxi(iy,2,0) = 1.d0 / ( amr_finegrid_xi(iy+1,2,0) - amr_finegrid_xi(iy,2,0) )
+   endif
 enddo
 do iz=1,nz 
    amr_finegrid_xc(iz,3,0)  = 0.5d0 * ( amr_finegrid_xi(iz,3,0) + &
                                         amr_finegrid_xi(iz+1,3,0) )
+   if(amr_finegrid_xi(iz+1,3,0).ne.amr_finegrid_xi(iz,3,0)) then
+      amr_finegrid_invdxi(iz,3,0) = 1.d0 / ( amr_finegrid_xi(iz+1,3,0) - amr_finegrid_xi(iz,3,0) )
+   endif
 enddo
 nnx = nx
 nny = ny
@@ -711,14 +727,23 @@ if(amr_tree_present) then
       do ix=1,nnx 
          amr_finegrid_xc(ix,1,ilevel)  = 0.5d0 * ( amr_finegrid_xi(ix,1,ilevel) + &
                                                    amr_finegrid_xi(ix+1,1,ilevel) )
+         if(amr_finegrid_xi(ix+1,1,ilevel).ne.amr_finegrid_xi(ix,1,ilevel)) then
+            amr_finegrid_invdxi(ix,1,ilevel) = 1.d0 / ( amr_finegrid_xi(ix+1,1,ilevel) - amr_finegrid_xi(ix,1,ilevel) )
+         endif
       enddo
       do iy=1,nny 
          amr_finegrid_xc(iy,2,ilevel)  = 0.5d0 * ( amr_finegrid_xi(iy,2,ilevel) + &
                                                    amr_finegrid_xi(iy+1,2,ilevel) )
+         if(amr_finegrid_xi(iy+1,2,ilevel).ne.amr_finegrid_xi(iy,2,ilevel)) then
+            amr_finegrid_invdxi(iy,2,ilevel) = 1.d0 / ( amr_finegrid_xi(iy+1,2,ilevel) - amr_finegrid_xi(iy,2,ilevel) )
+         endif
       enddo
       do iz=1,nnz 
          amr_finegrid_xc(iz,3,ilevel)  = 0.5d0 * ( amr_finegrid_xi(iz,3,ilevel) + &
                                                    amr_finegrid_xi(iz+1,3,ilevel) )
+         if(amr_finegrid_xi(iz+1,3,ilevel).ne.amr_finegrid_xi(iz,3,ilevel)) then
+            amr_finegrid_invdxi(iz,3,ilevel) = 1.d0 / ( amr_finegrid_xi(iz+1,3,ilevel) - amr_finegrid_xi(iz,3,ilevel) )
+         endif
       enddo
    enddo
 endif
@@ -799,6 +824,9 @@ if(allocated(amr_finegrid_xi)) then
 endif
 if(allocated(amr_finegrid_xc)) then
    deallocate(amr_finegrid_xc)
+endif
+if(allocated(amr_finegrid_invdxi)) then
+   deallocate(amr_finegrid_invdxi)
 endif
 !
 ! If present, destroy the lists of leafs and branches
@@ -2177,12 +2205,16 @@ integer :: ix,iy,iz
 !
 ! First check out which base cell we are in
 !
-call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,x,ix)
-call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,y,iy)
-call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,z,iz)
-!
-! Check if we are outside of grid
-!
+if(amr_xdim.eq.0) then
+   if((x.ge.amr_grid_xi(1,1)).and.(x.le.amr_grid_xi(2,1))) then
+      ix = 1
+   else
+      ix = 0
+   endif
+else
+   ix = 0
+   call amrhunt(amr_grid_xi(:,1),amr_grid_nx+1,x,ix)
+endif
 if((ix.lt.1).or.(ix.gt.amr_grid_nx)) then
    if(amr_cyclic_xyz(1)) then
       if(ix.lt.1) then
@@ -2197,6 +2229,16 @@ if((ix.lt.1).or.(ix.gt.amr_grid_nx)) then
       return
    endif
 endif
+if(amr_ydim.eq.0) then
+   if((y.ge.amr_grid_xi(1,2)).and.(y.le.amr_grid_xi(2,2))) then
+      iy = 1
+   else
+      iy = 0
+   endif
+else
+   iy = 0
+   call amrhunt(amr_grid_xi(:,2),amr_grid_ny+1,y,iy)
+endif
 if((iy.lt.1).or.(iy.gt.amr_grid_ny)) then
    if(amr_cyclic_xyz(2)) then
       if(iy.lt.1) then
@@ -2210,6 +2252,16 @@ if((iy.lt.1).or.(iy.gt.amr_grid_ny)) then
       iz = -1
       return
    endif
+endif
+if(amr_zdim.eq.0) then
+   if((z.ge.amr_grid_xi(1,3)).and.(z.le.amr_grid_xi(2,3))) then
+      iz = 1
+   else
+      iz = 0
+   endif
+else
+   iz = 0
+   call amrhunt(amr_grid_xi(:,3),amr_grid_nz+1,z,iz)
 endif
 if((iz.lt.1).or.(iz.gt.amr_grid_nz)) then
    if(amr_cyclic_xyz(3)) then
@@ -2258,24 +2310,17 @@ endif
 ! Now dig into tree until we reach leaf
 !
 do while(.not.a%leaf)
-   do iddr=1,3
-      axi(1,iddr) = amr_finegrid_xi(a%ixyzf(iddr),iddr,a%level)
-      axi(2,iddr) = amr_finegrid_xi(a%ixyzf(iddr)+1,iddr,a%level)
-   enddo
-   dx = (x-axi(1,1)) / (axi(2,1)-axi(1,1))
-   dy = (y-axi(1,2)) / (axi(2,2)-axi(1,2))
-   dz = (z-axi(1,3)) / (axi(2,3)-axi(1,3))
-   if((dx.gt.0.5d0).and.(amr_xdim.eq.1)) then
+   if((amr_xdim.eq.1).and.(x.gt.amr_finegrid_xc(a%ixyzf(1),1,a%level))) then
       ix = 2
    else
       ix = 1
    endif
-   if((dy.gt.0.5d0).and.(amr_ydim.eq.1)) then
+   if((amr_ydim.eq.1).and.(y.gt.amr_finegrid_xc(a%ixyzf(2),2,a%level))) then
       iy = 2
    else
       iy = 1
    endif
-   if((dz.gt.0.5d0).and.(amr_zdim.eq.1)) then
+   if((amr_zdim.eq.1).and.(z.gt.amr_finegrid_xc(a%ixyzf(3),3,a%level))) then
       iz = 2
    else
       iz = 1
@@ -4053,45 +4098,31 @@ end subroutine amr_xyz_to_rthphi
 !                Hunt routine of Numerical Recipes
 !--------------------------------------------------------------------------
 SUBROUTINE amrhunt(xx,n,x,jlo)
-  INTEGER jlo,n
-  doubleprecision x,xx(n)
-  INTEGER inc,jhi,jm
-  LOGICAL ascnd
-  ascnd=xx(n).gt.xx(1)
-  if(jlo.le.0.or.jlo.gt.n)then
-     jlo=0
-     jhi=n+1
-     goto 3
-  endif
-  inc=1
-  if(x.ge.xx(jlo).eqv.ascnd)then
-1    jhi=jlo+inc
-     if(jhi.gt.n)then
-        jhi=n+1
-     else if(x.ge.xx(jhi).eqv.ascnd)then
-        jlo=jhi
-        inc=inc+inc
-        goto 1
-     endif
+  INTEGER, intent(in) :: n
+  INTEGER, intent(out) :: jlo
+  doubleprecision, intent(in) :: x,xx(n)
+  INTEGER jhi,jm
+  jlo = 0
+  jhi = n + 1
+  if(xx(n).gt.xx(1)) then
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.gt.xx(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   else
-     jhi=jlo
-2    jlo=jhi-inc
-     if(jlo.lt.1)then
-        jlo=0
-     else if(x.lt.xx(jlo).eqv.ascnd)then
-        jhi=jlo
-        inc=inc+inc
-        goto 2
-     endif
+     do while(jhi-jlo.gt.1)
+        jm = ishft(jhi+jlo,-1)
+        if(x.le.xx(jm)) then
+           jlo = jm
+        else
+           jhi = jm
+        endif
+     enddo
   endif
-3 if(jhi-jlo.eq.1)return
-  jm=(jhi+jlo)/2
-  if(x.gt.xx(jm).eqv.ascnd)then
-     jlo=jm
-  else
-     jhi=jm
-  endif
-  goto 3
 END SUBROUTINE amrhunt
 ! C  (C) Copr. 1986-92 Numerical Recipes Software =v1.9"217..
 
@@ -4452,51 +4483,23 @@ if(amr_tree_present) then
    !
    if(.not.present(nvmax).and.(amr_nr_vertices_max.gt.amr_nr_vertices*1.3)) then
       !
-      ! Set the precise nr of vertices
+      ! Shrink amr_vertex_cells directly to exact size without re-traversing the tree
       !
-      amr_nr_vertices_max = amr_nr_vertices
-      !
-      ! Clear the cell corner array
-      !
-      amr_cell_corners(:,:,:,:) = 0
-      !
-      ! Deallocate vertex arrays
-      !
-!      if(allocated(amr_vertex_cell_is_corner)) deallocate(amr_vertex_cell_is_corner)
-      if(allocated(amr_vertex_cells)) deallocate(amr_vertex_cells)
-      !
-      ! Allocate them, and clear
-      !
-      allocate(amr_vertex_cells(1:2,1:2,1:2,1:amr_nr_vertices_max))
-      do ivt=1,amr_nr_vertices_max 
-         do iz=1,1+amr_zdim
-            do iy=1,1+amr_ydim
-               do ix=1,1+amr_xdim
-                  nullify(amr_vertex_cells(ix,iy,iz,ivt)%link)
+      block
+         type(amr_branch_link), allocatable :: tmp_vcells(:,:,:,:)
+         amr_nr_vertices_max = amr_nr_vertices
+         allocate(tmp_vcells(1:2,1:2,1:2,1:amr_nr_vertices_max))
+         do ivt=1,amr_nr_vertices_max
+            do iz=1,1+amr_zdim
+               do iy=1,1+amr_ydim
+                  do ix=1,1+amr_xdim
+                     tmp_vcells(ix,iy,iz,ivt)%link => amr_vertex_cells(ix,iy,iz,ivt)%link
+                  enddo
                enddo
             enddo
          enddo
-      enddo
-!      allocate(amr_vertex_cell_is_corner(1:amr_nr_vertices_max))
-!      amr_vertex_cell_is_corner(:) = 0
-      !
-      ! Now start installing the vertices
-      !
-      abort = .false.
-      amr_nr_vertices=0
-      do iz=1,amr_grid_nz
-         do iy=1,amr_grid_ny
-            do ix=1,amr_grid_nx
-               b => amr_grid_branch(ix,iy,iz)%link
-               call amr_install_vertices_of_cell(b,abort)
-               if(abort) then
-                  write(stdo,*) 'ERROR: Strange: Nr of vertices allocated too small'
-                  write(stdo,*) '       But I thought I counted them correctly... Strange.'
-                  stop
-               endif
-            enddo
-         enddo
-      enddo
+         call move_alloc(tmp_vcells, amr_vertex_cells)
+      end block
    endif
 else
    !
@@ -4555,13 +4558,17 @@ else
       do iy=1,1+amr_ydim
          do ix=1,1+amr_xdim
             !
+            ! Skip if this corner vertex was already installed by a neighboring cell
+            !
+            if(amr_cell_corners(ix,iy,iz,b%leafindex).ne.0) cycle
+            !
             ! Get the index of this corner; if it is 0, then the corner
             ! vertex does not yet exist
             !
             ilr(1) = ix
             ilr(2) = iy
             ilr(3) = iz
-            call amr_get_corner_vertexindex(b,ilr,vindex,.true.)
+            call amr_get_corner_vertexindex(b,ilr,vindex,.false.)
             if(vindex.eq.0) then
                !
                ! Yes, we have a new vertex
@@ -6396,25 +6403,25 @@ end subroutine amr_write_vtk_file_vector_b
 subroutine amr_regular_get_ixyz(index,ix,iy,iz)
   implicit none
   integer :: index,ix,iy,iz,nxy,idx1
-  nxy  = amr_grid_nx*amr_grid_ny
-  iz   = (index-1)/nxy
-  idx1 = index-iz*nxy
-  iz   = iz+1
-  iy   = (idx1-1)/amr_grid_nx
-  ix   = idx1-iy*amr_grid_nx
-  iy   = iy+1
-!###################################
-! Safety tests; can be removed later
-  if((ix.lt.1).or.(iy.lt.1).or.(iz.lt.1)) then
-     write(stdo,*) 'ERROR in computing ix,iy,iz in the regular grid:'
-     write(stdo,*) index,ix+(iy-1)*amr_grid_nx+(iz-1)*nxy
-     write(stdo,*) ix,iy,iz
-     write(stdo,*) amr_grid_nx,amr_grid_ny,amr_grid_nz,nxy
-     stop 293
+  if(amr_grid_nz.eq.1) then
+     iz = 1
+     if(amr_grid_ny.eq.1) then
+        iy = 1
+        ix = index
+     else
+        iy = (index-1)/amr_grid_nx
+        ix = index-iy*amr_grid_nx
+        iy = iy+1
+     endif
+  else
+     nxy  = amr_grid_nx*amr_grid_ny
+     iz   = (index-1)/nxy
+     idx1 = index-iz*nxy
+     iz   = iz+1
+     iy   = (idx1-1)/amr_grid_nx
+     ix   = idx1-iy*amr_grid_nx
+     iy   = iy+1
   endif
-  if(ix+(iy-1)*amr_grid_nx+(iz-1)*nxy.ne.index) stop 294
-!  write(stdo,*) ix,iy,iz
-!###################################
 end subroutine amr_regular_get_ixyz
 
 !--------------------------------------------------------------------------
