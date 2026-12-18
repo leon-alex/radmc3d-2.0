@@ -145,6 +145,16 @@ integer, allocatable :: lines_collisions_leveldown(:,:,:)
 ! Collisional Transition Rates, for each temperature
 !
 double precision, allocatable :: lines_collisions_rates(:,:,:,:)
+double precision, allocatable :: lines_collisions_rates_t(:,:,:,:)
+!
+! Precomputed static molecular constants for fast LVG & line ray-tracing
+!
+double precision, allocatable :: lines_bud(:,:),lines_bdu(:,:),lines_gratio(:,:)
+double precision, allocatable :: lines_jcoef(:,:),lines_acoef_u(:,:),lines_acoef_d(:,:)
+double precision, allocatable :: lines_lvg_taucoef(:,:),lines_inv_nu0(:,:)
+double precision, allocatable :: lines_bg_bpl(:,:)
+double precision :: lines_bg_bpl_tbg = -1.d0
+double precision, allocatable :: lines_level_edivk(:,:)
 !
 ! Arrays for the statistical equilibrium solver
 !
@@ -202,6 +212,8 @@ double precision :: lines_solving_speed=0.5
 ! (For LVG) A counter for the average number of iterations
 !
 double precision :: lines_lvgesc_nriter, lines_lvgesc_nrsolves
+integer, save :: lines_coll_itemp_hint(32,32) = 1
+!$OMP THREADPRIVATE(lines_coll_itemp_hint)
 !
 ! (For LTE, LVG, non-LTE internal computation): The partition function
 ! as a function of temperature
@@ -301,6 +313,18 @@ subroutine lines_cleanup()
   if(allocated(lines_collisions_levelup)) deallocate(lines_collisions_levelup)
   if(allocated(lines_collisions_leveldown)) deallocate(lines_collisions_leveldown)
   if(allocated(lines_collisions_rates)) deallocate(lines_collisions_rates)
+  if(allocated(lines_collisions_rates_t)) deallocate(lines_collisions_rates_t)
+  if(allocated(lines_bud)) deallocate(lines_bud)
+  if(allocated(lines_bdu)) deallocate(lines_bdu)
+  if(allocated(lines_gratio)) deallocate(lines_gratio)
+  if(allocated(lines_jcoef)) deallocate(lines_jcoef)
+  if(allocated(lines_acoef_u)) deallocate(lines_acoef_u)
+  if(allocated(lines_acoef_d)) deallocate(lines_acoef_d)
+  if(allocated(lines_lvg_taucoef)) deallocate(lines_lvg_taucoef)
+  if(allocated(lines_inv_nu0)) deallocate(lines_inv_nu0)
+  if(allocated(lines_bg_bpl)) deallocate(lines_bg_bpl)
+  lines_bg_bpl_tbg = -1.d0
+  if(allocated(lines_level_edivk)) deallocate(lines_level_edivk)
   if(allocated(lines_col_iup)) deallocate(lines_col_iup)
   if(allocated(lines_col_idown)) deallocate(lines_col_idown)
   if(allocated(lines_col_ratedu)) deallocate(lines_col_ratedu)
@@ -390,6 +414,8 @@ subroutine read_lines_all(action)
   !
   if (lines_mode.ne.-10) then
     call read_linedata(action)
+  else
+    call lines_precompute_tables()
   endif
   !
   ! If lines_mode.ne.50 then we must have the number densities of
@@ -1181,14 +1207,20 @@ subroutine read_linedata(action)
   do ispec=1,lines_nr_species
      call read_molecule(ispec,.true.,ierror)
   enddo
+  call lines_precompute_tables()
   !
-  ! Compute the total number of subset lines
+  ! Compute the total number of subset lines (handle linelist-only mode cleanly)
   !
   lines_nrlines_subset_max=0
   if(lines_maxnrlevels.gt.0) then
      do ispec=1,lines_nr_species
         lines_nrlines_subset_max = max(lines_nrlines_subset_max,    &
                                        lines_nrlines_subset(ispec))
+     enddo
+  else
+     do ispec=1,lines_nr_species
+        lines_nrlines_subset_max = max(lines_nrlines_subset_max,    &
+                                       lines_nrlines(ispec))
      enddo
   endif
   !
@@ -2604,6 +2636,7 @@ subroutine lines_compute_ltepop(ispec,nlev,gast,nrdens,levelpop)
   else
      itemp = 1
      eps   = 0.d0
+     !$OMP ATOMIC WRITE
      lines_pfunc_outofrange = .true.
   endif
   if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
@@ -2677,6 +2710,7 @@ subroutine lines_compute_ltepop_subset(nlevtot,nlev,ilevsubset,    &
   else
      itemp = 1
      eps   = 0.d0
+     !$OMP ATOMIC WRITE
      lines_pfunc_outofrange = .true.
   endif
   if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
@@ -3226,175 +3260,226 @@ end subroutine lines_compute_velgradient
 !                                  =2 --> Singular matrix
 !                                  =3 --> Badly normalized
 !--------------------------------------------------------------------------------
+!--------------------------------------------------------------------------------
+!         PRECOMPUTE STATIC MOLECULAR CONSTANTS & TRANSPOSED COLLISION RATES
+!--------------------------------------------------------------------------------
+subroutine lines_precompute_tables()
+  implicit none
+  integer :: ispec,iline,ilevel,ipartner,itrans,itemp
+  integer :: iup,idown
+  double precision :: nu0,aud,gr,bud,bdu
+  double precision, parameter :: const1 = hh / (4.d0 * pi)
+  double precision, parameter :: const2 = cc * cc / (2.d0 * hh)
+  double precision, parameter :: fgaus  = cc * cc * cc / (8.0d0 * pi * 1.0645d0)
+  !
+  if(lines_nr_species.le.0) return
+  if(allocated(lines_bud)) deallocate(lines_bud)
+  if(allocated(lines_bdu)) deallocate(lines_bdu)
+  if(allocated(lines_gratio)) deallocate(lines_gratio)
+  if(allocated(lines_jcoef)) deallocate(lines_jcoef)
+  if(allocated(lines_acoef_u)) deallocate(lines_acoef_u)
+  if(allocated(lines_acoef_d)) deallocate(lines_acoef_d)
+  if(allocated(lines_lvg_taucoef)) deallocate(lines_lvg_taucoef)
+  if(allocated(lines_inv_nu0)) deallocate(lines_inv_nu0)
+  if(allocated(lines_bg_bpl)) deallocate(lines_bg_bpl)
+  lines_bg_bpl_tbg = -1.d0
+  if(allocated(lines_level_edivk)) deallocate(lines_level_edivk)
+  if(allocated(lines_collisions_rates_t)) deallocate(lines_collisions_rates_t)
+  !
+  if(lines_maxnrlines.gt.0) then
+     allocate(lines_bud(lines_maxnrlines,lines_nr_species),         &
+              lines_bdu(lines_maxnrlines,lines_nr_species),         &
+              lines_gratio(lines_maxnrlines,lines_nr_species),      &
+              lines_jcoef(lines_maxnrlines,lines_nr_species),       &
+              lines_acoef_u(lines_maxnrlines,lines_nr_species),     &
+              lines_acoef_d(lines_maxnrlines,lines_nr_species),     &
+              lines_lvg_taucoef(lines_maxnrlines,lines_nr_species), &
+              lines_inv_nu0(lines_maxnrlines,lines_nr_species),     &
+              lines_bg_bpl(lines_maxnrlines,lines_nr_species))
+     lines_bud = 0.d0; lines_bdu = 0.d0; lines_gratio = 0.d0
+     lines_jcoef = 0.d0; lines_acoef_u = 0.d0; lines_acoef_d = 0.d0
+     lines_lvg_taucoef = 0.d0; lines_inv_nu0 = 0.d0; lines_bg_bpl = 0.d0
+     do ispec=1,lines_nr_species
+        do iline=1,lines_nrlines(ispec)
+           nu0 = lines_nu0(iline,ispec)
+           aud = lines_aud(iline,ispec)
+           if(lines_species_fullmolec(ispec)) then
+              iup   = lines_levelup(iline,ispec)
+              idown = lines_leveldown(iline,ispec)
+              gr    = lines_level_gdeg(iup,ispec) / lines_level_gdeg(idown,ispec)
+           else
+              gr    = lines_linelist_gup(iline,ispec) / lines_linelist_gdown(iline,ispec)
+           endif
+           bud = aud * const2 / (nu0 * nu0 * nu0)
+           bdu = bud * gr
+           lines_gratio(iline,ispec)      = gr
+           lines_bud(iline,ispec)         = bud
+           lines_bdu(iline,ispec)         = bdu
+           lines_jcoef(iline,ispec)       = const1 * nu0 * aud
+           lines_acoef_u(iline,ispec)     = const1 * nu0 * bud
+           lines_acoef_d(iline,ispec)     = const1 * nu0 * bdu
+           lines_lvg_taucoef(iline,ispec) = fgaus * aud / (nu0 * nu0 * nu0)
+           lines_inv_nu0(iline,ispec)     = 1.d0 / nu0
+           lines_bg_bpl(iline,ispec)      = bplanck(lines_tbg,nu0)
+        enddo
+     enddo
+     lines_bg_bpl_tbg = lines_tbg
+  endif
+  !
+  if(lines_maxnrlevels.gt.0) then
+     allocate(lines_level_edivk(lines_maxnrlevels,lines_nr_species))
+     lines_level_edivk = 0.d0
+     do ispec=1,lines_nr_species
+        if(lines_species_fullmolec(ispec)) then
+           do ilevel=1,lines_nrlevels(ispec)
+              lines_level_edivk(ilevel,ispec) = 1.4387519d0 * &
+                   (lines_level_energy_cminv(ilevel,ispec) - lines_level_energy_cminv(1,ispec))
+           enddo
+        endif
+     enddo
+  endif
+  !
+  if(allocated(lines_collisions_rates)) then
+     allocate(lines_collisions_rates_t(1:lines_collisions_ntransmax, &
+              1:lines_collisions_ntempmax,1:lines_collisions_npartmax,1:lines_nr_species))
+     lines_collisions_rates_t = 0.d0
+     do ispec=1,lines_nr_species
+        if(lines_species_fullmolec(ispec)) then
+           do ipartner=1,lines_collisions_npartners_used(ispec)
+              do itemp=1,lines_collisions_ntemp(ipartner,ispec)
+                 do itrans=1,lines_collisions_ntrans(ipartner,ispec)
+                    lines_collisions_rates_t(itrans,itemp,ipartner,ispec) = &
+                         lines_collisions_rates(itemp,itrans,ipartner,ispec)
+                 enddo
+              enddo
+           enddo
+        endif
+     enddo
+  endif
+end subroutine lines_precompute_tables
+
 subroutine lines_solve_statequil(ispec,nlev,nlin,jbar,   &
            beta,col_npartner,col_ntrmax,col_ntrans,      &
            col_iup,col_ilo,col_rateud,col_ratedu,popul,  &
-           error)
+           error,cmat_in)
   implicit none
-  integer :: ispec,nlev,nlin,col_ntrmax,iline,ilevel,klevel
+  integer :: ispec,nlev,nlin,col_ntrmax,col_npartner,error
+  integer :: col_ntrans(1:col_npartner)
+  double precision :: jbar(nlin),beta(nlin),popul(nlev)
+  double precision, optional, intent(in) :: cmat_in(nlev,nlev)
+  double precision :: col_rateud(col_ntrmax,col_npartner)
+  double precision :: col_ratedu(col_ntrmax,col_npartner)
+  integer :: col_iup(col_ntrmax,col_npartner)
+  integer :: col_ilo(col_ntrmax,col_npartner)
+  integer :: np_pad,indx_stk(64)
+  double precision :: mat_stk(4352)
+  integer, allocatable :: indx_dyn(:)
+  double precision, allocatable :: mat_dyn(:,:)
+  !
+  np_pad = ((nlev + 3) / 4) * 4
+  if(mod(np_pad, 8).eq.0) np_pad = np_pad + 4
+  if(nlev.le.64) then
+     if(present(cmat_in)) then
+        call lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
+             beta,col_npartner,col_ntrmax,col_ntrans,                &
+             col_iup,col_ilo,col_rateud,col_ratedu,popul,            &
+             mat_stk,indx_stk,error,cmat_in=cmat_in)
+     else
+        call lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
+             beta,col_npartner,col_ntrmax,col_ntrans,                &
+             col_iup,col_ilo,col_rateud,col_ratedu,popul,            &
+             mat_stk,indx_stk,error)
+     endif
+  else
+     allocate(mat_dyn(np_pad,nlev),indx_dyn(nlev))
+     if(present(cmat_in)) then
+        call lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
+             beta,col_npartner,col_ntrmax,col_ntrans,                &
+             col_iup,col_ilo,col_rateud,col_ratedu,popul,            &
+             mat_dyn,indx_dyn,error,cmat_in=cmat_in)
+     else
+        call lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
+             beta,col_npartner,col_ntrmax,col_ntrans,                &
+             col_iup,col_ilo,col_rateud,col_ratedu,popul,            &
+             mat_dyn,indx_dyn,error)
+     endif
+     deallocate(mat_dyn,indx_dyn)
+  endif
+end subroutine lines_solve_statequil
+
+subroutine lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
+           beta,col_npartner,col_ntrmax,col_ntrans,                &
+           col_iup,col_ilo,col_rateud,col_ratedu,popul,            &
+           matrix,indx,error,cmat_in)
+  implicit none
+  integer :: ispec,nlev,np_pad,nlin,col_ntrmax,iline,ilevel,klevel
   integer :: col_npartner
   integer :: col_ntrans(1:col_npartner)
   double precision :: jbar(nlin),beta(nlin),popul(nlev)
-  double precision :: bud(nlin), bdu(nlin)
-  double precision :: matrix(nlev,nlev)
+  double precision :: matrix(np_pad,nlev)
+  double precision, optional, intent(in) :: cmat_in(nlev,nlev)
   integer :: indx(nlev)
   double precision :: col_rateud(col_ntrmax,col_npartner)
   double precision :: col_ratedu(col_ntrmax,col_npartner)
   integer :: col_iup(col_ntrmax,col_npartner)
   integer :: col_ilo(col_ntrmax,col_npartner)
-  double precision :: const1,const2
-  double precision :: gratio,dummy
+  double precision :: dummy,r_du,r_ud
   integer :: ipartner,itrans,error
   logical :: success
-  parameter(const1=hh/(4*pi))
-  parameter(const2=cc*cc/(2*hh))
   !
   ! Default
   !
   error = 0
   !
-  ! Compute Einstein B cooefficients 
+  ! Initialize 32-byte column-aligned matrix from pre-assembled collisional matrix if provided
   !
-  do iline=1,nlin
-     gratio     = lines_level_gdeg(lines_levelup(iline,ispec),ispec) /   &
-                  lines_level_gdeg(lines_leveldown(iline,ispec),ispec)
-     bud(iline) = lines_aud(iline,ispec) * const2 / lines_nu0(iline,ispec)**3
-     bdu(iline) = bud(iline) * gratio
-  enddo
-  !
-  ! First clear the matrix
-  !
-  do ilevel=1,nlev
+  if(present(cmat_in)) then
      do klevel=1,nlev
-        matrix(klevel,ilevel) = 0.d0
+        matrix(1:nlev,klevel) = cmat_in(1:nlev,klevel)
      enddo
-  enddo
+  else
+     do klevel=1,nlev
+        matrix(1:nlev,klevel) = 0.d0
+     enddo
+     do ipartner=1,col_npartner
+        do itrans=1,col_ntrans(ipartner)
+           klevel = col_iup(itrans,ipartner)
+           ilevel = col_ilo(itrans,ipartner)
+           r_du   = col_ratedu(itrans,ipartner)
+           r_ud   = col_rateud(itrans,ipartner)
+           matrix(klevel,ilevel) = matrix(klevel,ilevel) + r_du
+           matrix(klevel,klevel) = matrix(klevel,klevel) - r_ud
+           matrix(ilevel,klevel) = matrix(ilevel,klevel) + r_ud
+           matrix(ilevel,ilevel) = matrix(ilevel,ilevel) - r_du
+        enddo
+     enddo
+  endif
   !
-  ! Loop over lines
+  ! Add radiative transitions (using precomputed Einstein B coefficients)
   !
   do iline = 1,nlin
-     !     
-     ! This line has:
-     !
-     !    up   = klevel
-     !    down = ilevel
-     !
      klevel = lines_levelup(iline,ispec)
      ilevel = lines_leveldown(iline,ispec)
-     !
-     ! So the level k can be populated from level i by 
-     !
-     !    n_i B_ik Jbar 
-     !
-     matrix(klevel,ilevel) = matrix(klevel,ilevel) + bdu(iline) * Jbar(iline)
-     !
-     ! and depopulated to level i by
-     !
-     !   - n_k ( A_ki + B_ki Jbar )
-     !
-     matrix(klevel,klevel) = matrix(klevel,klevel) - bud(iline) * Jbar(iline) &
-                             - lines_aud(iline,ispec) * beta(iline)
-     !
-     ! This line has:
-     !
-     !         up   = ilevel
-     !         down = klevel
-     !
-     klevel = lines_leveldown(iline,ispec)
-     ilevel = lines_levelup(iline,ispec)
-     !
-     ! So the level k can be populated from level i by 
-     !
-     !         n_i ( A_ik + B_ik Jbar ) 
-     !
-     matrix(klevel,ilevel) = matrix(klevel,ilevel) + bud(iline) * Jbar(iline) &
-                             + lines_aud(iline,ispec) * beta(iline)
-     !
-     ! and depopulated to level i by
-     !
-     !   - n_k ( B_ki Jbar )
-     !
-     matrix(klevel,klevel) = matrix(klevel,klevel) - bdu(iline) * Jbar(iline)
-     !
-  enddo ! End loop over lines
-  !
-  ! Now all collisional transitions
-  !
-  do ipartner=1,col_npartner
-     do itrans=1,col_ntrans(ipartner)
-        !     
-        ! This transition has:
-        !
-        !     up   = klevel
-        !     down = ilevel
-        !
-        klevel = col_iup(itrans,ipartner)
-        ilevel = col_ilo(itrans,ipartner)
-        !
-        ! So the level k can be populated from level i by 
-        !
-        !     n_i C_ik 
-        !
-        matrix(klevel,ilevel) = matrix(klevel,ilevel) +      &
-                                col_ratedu(itrans,ipartner)
-        !
-        ! and depopulated to level i by
-        !
-        !   - n_k C_ki 
-        !
-        matrix(klevel,klevel) = matrix(klevel,klevel) -      &
-                                col_rateud(itrans,ipartner) 
-        !
-        ! This transition has:
-        !
-        !     up   = ilevel
-        !     down = klevel
-        !
-        klevel = col_ilo(itrans,ipartner)
-        ilevel = col_iup(itrans,ipartner)
-        !
-        ! So the level k can be populated from level i by 
-        !
-        !     n_i Cik
-        !
-        matrix(klevel,ilevel) = matrix(klevel,ilevel) +      & 
-                                col_rateud(itrans,ipartner)
-        !
-        ! and depopulated to level i by
-        !
-        !   - n_k C_ki
-        !
-        matrix(klevel,klevel) = matrix(klevel,klevel) -      &
-                                col_ratedu(itrans,ipartner)
-        !
-     enddo ! End loop over icoltrans
-  enddo ! End loop over collision partners
-  !
-  ! Now we replace the first equation with the consistency equation (see above)
-  ! to make all the level populations sum to 1.
-  !
-  ! The consist eq. is at ilevel=1
-  !
-  do ilevel=1,nlev
-     matrix(1,ilevel) = 1.d0
+     r_du   = lines_bdu(iline,ispec) * Jbar(iline)
+     r_ud   = lines_bud(iline,ispec) * Jbar(iline) + lines_aud(iline,ispec) * beta(iline)
+     matrix(klevel,ilevel) = matrix(klevel,ilevel) + r_du
+     matrix(klevel,klevel) = matrix(klevel,klevel) - r_ud
+     matrix(ilevel,klevel) = matrix(ilevel,klevel) + r_ud
+     matrix(ilevel,ilevel) = matrix(ilevel,ilevel) - r_du
   enddo
   !
-  ! Now the right hand side of the equation. We use the array popul for this.
+  ! Replace the first equation with sum(popul) = 1
   !
-  do ilevel=1,nlev
-     popul(ilevel) = 0.d0
-  enddo
+  matrix(1,1:nlev) = 1.d0
+  popul(1:nlev)    = 0.d0
+  popul(1)         = 1.d0
   !
-  ! Since the consist eq. is at ilevel=1:
-  !
-  popul(1) = 1.d0
-  !
-  ! Now we can solve the matrix equation. 
+  ! Solve the linear system via column-oriented row-equilibrated LU
   !
   dummy = 1.d0
-  call ludcmp(matrix,nlev,nlev,indx,dummy,success)
+  call ludcmp(matrix,nlev,np_pad,indx,dummy,success)
   if(success) then
-     call lubksb(matrix,nlev,nlev,indx,popul)
+     call lubksb(matrix,nlev,np_pad,indx,popul)
   else
      write(stdo,*) 'SINGULAR MATRIX IN SOLVING STATISTICAL EQUILIBRIUM'
      error = 2
@@ -3419,7 +3504,7 @@ subroutine lines_solve_statequil(ispec,nlev,nlin,jbar,   &
      error = 3
   endif
   !
-end subroutine lines_solve_statequil
+end subroutine lines_solve_statequil_work
 
 
 !--------------------------------------------------------------------------------
@@ -3433,19 +3518,38 @@ end subroutine lines_solve_statequil
 ! computes the lines_col_** array components.
 !--------------------------------------------------------------------------------
 subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
-                                   gast,collpartner_numden)
+                                   gast,collpartner_numden,                &
+                                   col_ntrmax,col_iup,col_idown,           &
+                                   col_rateud,col_ratedu)
   implicit none
-  integer :: nlev,nlin,ispec,iline,itemp,itrans,npartner,npartnermax,ipartner
-  double precision :: gast,collpartner_numden(1:npartnermax),eps
-  double precision :: gratio,dendivk
+  integer :: nlev,nlin,ispec,itemp,itrans,npartner,npartnermax,ipartner
+  integer :: col_ntrmax,ilevel,iup,idown
+  integer :: col_iup(col_ntrmax,npartner),col_idown(col_ntrmax,npartner)
+  double precision :: col_rateud(col_ntrmax,npartner),col_ratedu(col_ntrmax,npartner)
+  double precision :: gast,collpartner_numden(1:npartnermax),eps,om_eps,cnd,inv_gast
+  double precision :: gratio,dendivk,rud,boltz(nlev),inv_boltz(nlev)
+  logical :: all_boltz_ok
+!GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
+  !
+  ! Precompute N_lev Boltzmann factors (AVX2 vectorized) & reciprocals once
+  !
+  inv_gast = 1.d0 / gast
+  do ilevel=1,nlev
+     boltz(ilevel) = lines_level_gdeg(ilevel,ispec) * exp(-lines_level_edivk(ilevel,ispec) * inv_gast)
+  enddo
+  all_boltz_ok = .true.
+  do ilevel=1,nlev
+     if(boltz(ilevel).gt.1.d-300) then
+        inv_boltz(ilevel) = 1.d0 / boltz(ilevel)
+     else
+        inv_boltz(ilevel) = 0.d0
+        all_boltz_ok = .false.
+     endif
+  enddo
   !
   ! Loop over collision partners
   !
   do ipartner=1,lines_collisions_npartners_used(ispec)
-     !
-     ! Need to interpolate from temperature table in molecule information
-     ! file to get collision rates
-     !
      call hunt(lines_collisions_temperatures(:,ipartner,ispec),   &
                lines_collisions_ntemp(ipartner,ispec),gast,itemp)
      if(itemp.ge.lines_collisions_ntemp(ipartner,ispec)) then
@@ -3465,45 +3569,187 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
         eps   = 0.d0
      endif
      if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
+     om_eps = 1.d0 - eps
+     cnd    = collpartner_numden(ipartner)
      !
-     ! Compute the collisional rates by interpolation
+     ! Compute collisional rates using stride-1 transposed table and O(N_lev) reciprocal Boltzmann factors
      !
-     do itrans=1,lines_collisions_ntrans(ipartner,ispec)
-        !
-        ! Set the iup and idown
-        !
-        lines_col_iup(itrans,ipartner) =                                  &
-             lines_collisions_levelup(itrans,ipartner,ispec)
-        lines_col_idown(itrans,ipartner) =                                &
-             lines_collisions_leveldown(itrans,ipartner,ispec)
-        !
-        ! Set collisional de-excitation rates - use simple linear interpolation
-        !
-        lines_col_rateud(itrans,ipartner) = collpartner_numden(ipartner) *     &
-             ((1.d0-eps)*lines_collisions_rates(itemp,itrans,ipartner,ispec) + &
-             eps*lines_collisions_rates(itemp+1,itrans,ipartner,ispec))
-        !
-        ! Ratio of level degeneracies
-        !
-        gratio = lines_level_gdeg(lines_col_iup(itrans,ipartner),ispec) /   &
-                 lines_level_gdeg(lines_col_idown(itrans,ipartner),ispec)
-        !
-        ! Energy difference between levels
-        ! Note that c*h/k=1.4387519 in CGS units.
-        !
-        dendivk = 1.4387519 *                                                     &
-             ( lines_level_energy_cminv(lines_col_iup(itrans,ipartner),ispec)     &
-             - lines_level_energy_cminv(lines_col_idown(itrans,ipartner),ispec) )
-        !
-        ! Compute the collisional excitation rates, using Einstein relation
-        !
-        lines_col_ratedu(itrans,ipartner) = gratio *                      &
-             lines_col_rateud(itrans,ipartner) * exp(-dendivk/gast)
-        !
-     enddo ! End loop over transitions
-  enddo ! End loop over collision partners
+     if(all_boltz_ok) then
+        do itrans=1,lines_collisions_ntrans(ipartner,ispec)
+           iup   = lines_collisions_levelup(itrans,ipartner,ispec)
+           idown = lines_collisions_leveldown(itrans,ipartner,ispec)
+           col_iup(itrans,ipartner)    = iup
+           col_idown(itrans,ipartner)  = idown
+           rud = cnd * (om_eps * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
+                           eps * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec))
+           col_rateud(itrans,ipartner) = rud
+           col_ratedu(itrans,ipartner) = rud * (boltz(iup) * inv_boltz(idown))
+        enddo
+     else
+        do itrans=1,lines_collisions_ntrans(ipartner,ispec)
+           iup   = lines_collisions_levelup(itrans,ipartner,ispec)
+           idown = lines_collisions_leveldown(itrans,ipartner,ispec)
+           col_iup(itrans,ipartner)    = iup
+           col_idown(itrans,ipartner)  = idown
+           rud = cnd * (om_eps * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
+                           eps * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec))
+           col_rateud(itrans,ipartner) = rud
+           if(inv_boltz(idown).gt.0.d0) then
+              col_ratedu(itrans,ipartner) = rud * (boltz(iup) * inv_boltz(idown))
+           else
+              gratio  = lines_level_gdeg(iup,ispec) / lines_level_gdeg(idown,ispec)
+              dendivk = lines_level_edivk(iup,ispec) - lines_level_edivk(idown,ispec)
+              col_ratedu(itrans,ipartner) = gratio * rud * exp(-dendivk * inv_gast)
+           endif
+        enddo
+     endif
+  enddo
   !
 end subroutine lines_compute_collrates
+
+
+!--------------------------------------------------------------------------------
+!    FUSED COLLISIONAL RATE MATRIX ASSEMBLY (DIRECTLY INTO CMAT, NO TEMP ARRAYS)
+!--------------------------------------------------------------------------------
+subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
+                                    collpartner_numden,cmat,boltz,boltz_ok)
+  implicit none
+  integer, intent(in) :: ispec,nlev,npartnermax
+  double precision, intent(in) :: gast,collpartner_numden(1:npartnermax)
+  double precision, intent(out) :: cmat(nlev,nlev),boltz(nlev)
+  logical, intent(out) :: boltz_ok
+  integer :: itemp,itrans,ipartner,ilevel,iup,idown,nt,ih,ntr
+  double precision :: eps,om_eps,cnd,w0,w1,inv_gast,gratio,dendivk,rud,rdu
+  double precision :: inv_boltz(nlev),diag(nlev),rud_stk(2048)
+  logical :: all_boltz_ok
+!GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
+  !
+  inv_gast = 1.d0 / gast
+  do ilevel=1,nlev
+     boltz(ilevel) = lines_level_gdeg(ilevel,ispec) * exp(-lines_level_edivk(ilevel,ispec) * inv_gast)
+  enddo
+  all_boltz_ok = .true.
+  boltz_ok     = .true.
+  do ilevel=1,nlev
+     if(boltz(ilevel).gt.1.d-300) then
+        inv_boltz(ilevel) = 1.d0 / boltz(ilevel)
+        if(boltz(ilevel).le.1.d-290) boltz_ok = .false.
+     else
+        inv_boltz(ilevel) = 0.d0
+        all_boltz_ok = .false.
+        boltz_ok     = .false.
+     endif
+  enddo
+  !
+  cmat = 0.d0
+  diag = 0.d0
+  do ipartner=1,lines_collisions_npartners_used(ispec)
+     nt    = lines_collisions_ntemp(ipartner,ispec)
+     itemp = 0
+     if((ipartner.le.32).and.(ispec.le.32)) then
+        ih = lines_coll_itemp_hint(ipartner,ispec)
+        if((ih.ge.1).and.(ih.lt.nt)) then
+           if((gast.ge.lines_collisions_temperatures(ih,ipartner,ispec)).and. &
+              (gast.le.lines_collisions_temperatures(ih+1,ipartner,ispec))) then
+              itemp = ih
+           elseif((ih+2.le.nt).and. &
+                  (gast.ge.lines_collisions_temperatures(ih+1,ipartner,ispec)).and. &
+                  (gast.le.lines_collisions_temperatures(ih+2,ipartner,ispec))) then
+              itemp = ih + 1
+           elseif((ih.gt.1).and. &
+                  (gast.ge.lines_collisions_temperatures(ih-1,ipartner,ispec)).and. &
+                  (gast.le.lines_collisions_temperatures(ih,ipartner,ispec))) then
+              itemp = ih - 1
+           endif
+        endif
+     endif
+     if(itemp.eq.0) then
+        call hunt(lines_collisions_temperatures(:,ipartner,ispec), nt, gast, itemp)
+     endif
+     if(itemp.ge.nt) then
+        write(stdo,*) 'ERROR: Temperature out of range in collisional temperature table '
+        write(stdo,*) '       for ispec=',ispec,' ipartner=',ipartner,' temperature = ',gast
+        write(stdo,*) '       Largest temperature in table = ', &
+             lines_collisions_temperatures(itemp,ipartner,ispec)
+        call flush(stdo)
+        stop
+     endif
+     if(itemp.ge.1) then
+        if((ipartner.le.32).and.(ispec.le.32)) lines_coll_itemp_hint(ipartner,ispec) = itemp
+        eps = (gast-lines_collisions_temperatures(itemp,ipartner,ispec)) / &
+             (lines_collisions_temperatures(itemp+1,ipartner,ispec)-       &
+              lines_collisions_temperatures(itemp,ipartner,ispec))
+     else
+        itemp = 1
+        eps   = 0.d0
+     endif
+     if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
+     cnd = collpartner_numden(ipartner)
+     if(cnd.eq.0.d0) cycle
+     om_eps = 1.d0 - eps
+     w0     = cnd * om_eps
+     w1     = cnd * eps
+     ntr    = lines_collisions_ntrans(ipartner,ispec)
+     if(all_boltz_ok.and.(ntr.le.2048)) then
+        !$OMP SIMD
+        do itrans=1,ntr
+           rud_stk(itrans) = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
+                             w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+        enddo
+        do itrans=1,ntr
+           iup   = lines_collisions_levelup(itrans,ipartner,ispec)
+           idown = lines_collisions_leveldown(itrans,ipartner,ispec)
+           rud   = rud_stk(itrans)
+           rdu   = rud * (boltz(iup) * inv_boltz(idown))
+           cmat(iup,idown) = cmat(iup,idown) + rdu
+           cmat(idown,iup) = cmat(idown,iup) + rud
+           diag(iup)       = diag(iup)   - rud
+           diag(idown)     = diag(idown) - rdu
+        enddo
+     elseif(all_boltz_ok) then
+        do itrans=1,ntr
+           iup   = lines_collisions_levelup(itrans,ipartner,ispec)
+           idown = lines_collisions_leveldown(itrans,ipartner,ispec)
+           rud   = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
+                   w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+           rdu   = rud * (boltz(iup) * inv_boltz(idown))
+           cmat(iup,idown) = cmat(iup,idown) + rdu
+           cmat(idown,iup) = cmat(idown,iup) + rud
+           diag(iup)       = diag(iup)   - rud
+           diag(idown)     = diag(idown) - rdu
+        enddo
+     else
+        do itrans=1,ntr
+           iup   = lines_collisions_levelup(itrans,ipartner,ispec)
+           idown = lines_collisions_leveldown(itrans,ipartner,ispec)
+           rud   = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
+                   w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+           if(inv_boltz(idown).gt.0.d0) then
+              rdu = rud * (boltz(iup) * inv_boltz(idown))
+           else
+              gratio  = lines_level_gdeg(iup,ispec) / lines_level_gdeg(idown,ispec)
+              dendivk = lines_level_edivk(iup,ispec) - lines_level_edivk(idown,ispec)
+              rdu = gratio * rud * exp(-dendivk * inv_gast)
+           endif
+           cmat(iup,idown) = cmat(iup,idown) + rdu
+           cmat(idown,iup) = cmat(idown,iup) + rud
+           diag(iup)       = diag(iup)   - rud
+           diag(idown)     = diag(idown) - rdu
+        enddo
+     endif
+  enddo
+  do ilevel=1,nlev
+     cmat(ilevel,ilevel) = diag(ilevel)
+  enddo
+  if(boltz_ok) then
+     do ilevel=1,nlev
+        if(diag(ilevel).ge.0.d0) then
+           boltz_ok = .false.
+           exit
+        endif
+     enddo
+  endif
+end subroutine lines_compute_collmatrix
 
 
 !--------------------------------------------------------------------------------
@@ -3563,171 +3809,175 @@ end subroutine lines_compute_collrates
 !--------------------------------------------------------------------------------
 recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
                                 npartnermax,gast,nrdens,collpartner_numden, &
-                                velgrad,levelpop,lengthscale,turb,dbg)
+                                velgrad,levelpop,lengthscale,turb,dbg,niter_out)
   implicit none
-  integer :: nlev,nlin,ispec,itemp,itrans, iter, converge
+  integer :: nlev,nlin,ispec, iter, converge
   integer :: iline,iup,idown,ilevel,npartner,npartnermax
-  double precision :: levelpop(1:nlev),gast,eps,dendivk,nrdens,dummy,gratio
+  integer, optional, intent(out) :: niter_out
+  double precision :: levelpop(1:nlev),gast,nrdens,dummy
   double precision :: velgrad
-  double precision :: Jbar(1:nlin), beta(1:nlin), tau
-  double precision :: levelpopold(nlev),levelpopold2(nlev)
+  double precision :: Jbar(1:nlin), beta(1:nlin), tau_arr(1:nlin), tau
+  double precision :: levelpopold(nlev),levelpopold2(nlev),levelpopold3(nlev),x_ng(nlev),boltz(nlev)
   double precision :: collpartner_numden(1:npartnermax)
   double precision, optional :: lengthscale,turb
-  integer :: indx(nlev),error
-  double precision :: const1,const2,fgaus, newTex, convfactor, thisconvergefactor
-  double precision :: tau0,bud,bdu,phi0,a
-  logical :: doslow,maser
+  integer :: error,niter_loc,dum_nt(1),dum_i1(1,1)
+  double precision :: dum_r1(1,1)
+  double precision :: cmat(nlev,nlev),bg_bpl(nlin),tau_pref(nlin),tau0_pref(nlin)
+  double precision :: nrd_vg,nrd_ls_phi,inv_a_sqrtpi,a_lw
+  double precision :: convfactor, thisconvergefactor
+  double precision :: tau0,t_val,t_exp,b_hi,b_lo
+  double precision :: ng_a11,ng_a12,ng_a22,ng_b1,ng_b2,ng_det,ng_a,ng_b,ng_c
+  double precision :: ng_d0,ng_d1,ng_d2,ng_D1v,ng_D2v,ng_w,ng_sum
+  logical :: doslow,maser,has_len,boltz_ok,ng_just_applied,ng_ok
   logical, optional :: dbg
-  parameter(const1=hh/(4*pi))
-  parameter(const2=cc*cc/(2*hh))
-  parameter(fgaus =cc*cc*cc/(8.0*pi*1.0645))
+!GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
   !
-  ! First, obtain the collisional rates for this molecule, at this
-  ! temperature, for all the collision partners of this molecule
+  ! Directly assemble the cell-invariant collisional rate matrix & Boltzmann weights ONCE
   !
-  call lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
-                               gast,collpartner_numden)
+  call lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
+                                collpartner_numden,cmat,boltz,boltz_ok)
   !
-  ! Increase a counter
+  ! Precompute iteration-invariant line background Planck & optical depth prefactors
   !
-  lines_lvgesc_nrsolves = lines_lvgesc_nrsolves + 1
+  has_len = present(lengthscale)
+  if(has_len) then
+     if(lines_profile.ne.0) then
+        write(stdo,*) 'ERROR: Escape probability mode in LVG for the moment'
+        write(stdo,*) '       only possible for gaussian line profile.'
+        stop
+     endif
+     if(.not.present(turb)) then
+        write(stdo,*) 'ERROR: For escape probability in LVG mode we need a'
+        write(stdo,*) '       a value for the turbulence...'
+        stop
+     endif
+     a_lw         = sqrt(turb**2 + 2.d0*kk*gast/lines_umass(ispec))
+     inv_a_sqrtpi = cc / (a_lw * sqrtpi)
+     nrd_ls_phi   = nrdens * lengthscale * inv_a_sqrtpi
+  endif
+  if(velgrad.gt.0.d0) then
+     nrd_vg = nrdens / (velgrad + 1d-90)
+  else
+     nrd_vg = 0.d0
+  endif
+  if(allocated(lines_bg_bpl).and.(lines_tbg.eq.lines_bg_bpl_tbg)) then
+     bg_bpl(1:nlin) = lines_bg_bpl(1:nlin,ispec)
+  else
+     do iline=1,nlin
+        bg_bpl(iline) = bplanck(lines_tbg,lines_nu0(iline,ispec))
+     enddo
+  endif
+  do iline=1,nlin
+     tau_pref(iline) = lines_lvg_taucoef(iline,ispec) * nrd_vg
+  enddo
+  if(has_len) then
+     do iline=1,nlin
+        tau0_pref(iline) = lines_acoef_u(iline,ispec) * lines_inv_nu0(iline,ispec) * nrd_ls_phi
+     enddo
+  endif
+  !
+  ! Increase solve counter (defer to caller reduction if niter_out is provided)
+  !
+  if(.not.present(niter_out)) then
+     !$OMP ATOMIC UPDATE
+     lines_lvgesc_nrsolves = lines_lvgesc_nrsolves + 1
+  endif
   !
   ! Reset populations and other things
   !
-  levelpop(:)    = 0.d0
-  levelpopold(:) = 0.d0
-  error = 0
+  levelpop(:)     = 0.d0
+  levelpopold(:)  = 0.d0
+  levelpopold2(:) = 0.d0
+  levelpopold3(:) = 0.d0
+  ng_just_applied = .false.
+  error           = 0
+  niter_loc       = 0
+  dum_nt(1)       = 0
+  dum_i1(1,1)     = 0
+  dum_r1(1,1)     = 0.d0
   !
   ! Start the iteration for the LVG method
   !
   do iter = 1, lines_nonlte_maxiter
-     !
-     ! Increase a counter 
-     !
-     lines_lvgesc_nriter = lines_lvgesc_nriter + 1
-     !
-     ! Set the maser warning flag to .false.
-     !
+     niter_loc = niter_loc + 1
      maser = .false.
-     !
-     ! Backup the old populations, so that we can check for convergence
-     !
+     levelpopold3(:) = levelpopold2(:)
      levelpopold2(:) = levelpopold(:)
      levelpopold(:)  = levelpop(:)
      !
      ! Calculate the Jbar of all the lines
      !
-     do iline=1,nlin
-        !
-        ! Get the lower and upper level for this lines
-        !
-        idown = lines_leveldown(iline,ispec)
-        iup   = lines_levelup(iline,ispec)
-        !
-        ! Make distinction between first and later iterations
-        !
-        if(iter.eq.1) then 
-           !
-           ! Starting guess
-           !
-           beta(iline) = 0.
+     if(iter.eq.1) then
+        if(boltz_ok) then
+           ! Pure collisional equilibrium (beta=0, Jbar=0) has exact analytical LTE solution
+           dummy = 1.d0 / sum(boltz(1:nlev))
+           levelpop(1:nlev) = boltz(1:nlev) * dummy
         else
-           !
-           ! For vanderTak et al. 2007 definition:
-           ! Using velgrad
-           !
-           if(velgrad.gt.0.d0) then
-              tau = fgaus / lines_nu0(iline,ispec)**3 *                     &
-                    lines_aud(iline,ispec) * nrdens / ( velgrad + 1d-90 ) * &
-                    (levelpop(idown)*lines_level_gdeg(iup,ispec)/           &
-                    lines_level_gdeg(idown,ispec) - levelpop(iup))
+           beta(1:nlin) = 0.d0
+           Jbar(1:nlin) = 0.d0
+           call lines_solve_statequil(ispec,nlev,nlin,jbar,beta, &
+                 1,1,dum_nt,dum_i1,dum_i1,dum_r1,dum_r1,         &
+                 levelpop,error,cmat_in=cmat)
+        endif
+     else
+        if(velgrad.gt.0.d0) then
+           if(has_len) then
+              do iline=1,nlin
+                 idown = lines_leveldown(iline,ispec)
+                 iup   = lines_levelup(iline,ispec)
+                 dummy = levelpop(idown) * lines_gratio(iline,ispec) - levelpop(iup)
+                 tau   = min(tau_pref(iline) * dummy, tau0_pref(iline) * dummy)
+                 if(tau.lt.0.d0) then
+                    tau   = 0.d0
+                    maser = .true.
+                 endif
+                 tau_arr(iline) = tau
+              enddo
            else
-              tau = 1d90
+              do iline=1,nlin
+                 idown = lines_leveldown(iline,ispec)
+                 iup   = lines_levelup(iline,ispec)
+                 tau   = tau_pref(iline) * (levelpop(idown) * lines_gratio(iline,ispec) - levelpop(iup))
+                 if(tau.lt.0.d0) then
+                    tau   = 0.d0
+                    maser = .true.
+                 endif
+                 tau_arr(iline) = tau
+              enddo
            endif
-           !
-           ! If requested, then limit the tau according to the
-           ! length scale given. This is a simple implementation
-           ! of escape probability
-           !
-           if(present(lengthscale)) then
-              !
-              ! We have to compute the total optical depth at line
-              ! center, given nrdens, the populations and the 
-              ! length scale. Let us do this only for the Gaussian
-              ! line profile for now.
-              !
-              if(lines_profile.ne.0) then
-                 write(stdo,*) 'ERROR: Escape probability mode in LVG for the moment'
-                 write(stdo,*) '       only possible for gaussian line profile.'
-                 stop
-              endif
-              if(.not.present(turb)) then
-                 write(stdo,*) 'ERROR: For escape probability in LVG mode we need a'
-                 write(stdo,*) '       a value for the turbulence...'
-                 stop
-              endif
-              !
-              ! Now calculate the center of the Gaussian line profile
-              !
-              a      = sqrt(turb**2 + 2*kk*gast/lines_umass(ispec))
-              phi0   = cc / (a*lines_nu0(iline,ispec)*sqrtpi)
-              !
-              ! Now calculate the Bdu and Bud from Aud
-              !
-              gratio = lines_level_gdeg(iup,ispec) /   &
-                       lines_level_gdeg(idown,ispec)
-              bud    = lines_aud(iline,ispec) * const2 / lines_nu0(iline,ispec)**3
-              bdu    = bud * gratio
-              !
-              ! Now calculate the line-center optical depth in case
-              ! no velocity gradient is present
-              !
-              tau0   = (hh*lines_nu0(iline,ispec)/(4*pi)) * phi0 *   &
-                       ( levelpop(idown)*bdu - levelpop(iup)*bud ) * &
-                       nrdens * lengthscale
-              !
-              ! Now, if tau exceeds tau0, then we keep tau = tau0, so that
-              ! the optical depth can never exceed tau0
-              !
-              if(tau.gt.tau0) then
-                 tau = tau0
-              endif
-           endif
-           !
-           ! As of version 0.36 we prevent masering here
-           !
-           if(tau.lt.0.d0) then
-              tau   = 0.d0
-              maser = .true.
-           endif
-           !
-           ! Now calculate the beta coefficient
-           !
-           if(tau.gt.1.0d-5) then
-              beta(iline) = (1.d0 - exp(-tau))/tau  ! For LVG
-              if ( beta(iline) .gt. 1.d0 ) beta(iline) = 1.d0
-           else 
-              beta(iline) = 1.d0 - 0.5d0*tau + tau**2 / 6.d0
+        else
+           if(has_len) then
+              do iline=1,nlin
+                 idown = lines_leveldown(iline,ispec)
+                 iup   = lines_levelup(iline,ispec)
+                 tau   = min(1d90, tau0_pref(iline) * (levelpop(idown) * lines_gratio(iline,ispec) - levelpop(iup)))
+                 if(tau.lt.0.d0) then
+                    tau   = 0.d0
+                    maser = .true.
+                 endif
+                 tau_arr(iline) = tau
+              enddo
+           else
+              tau_arr(1:nlin) = 1d90
            endif
         endif
+        ! Vectorized escape probability beta = (1 - exp(-tau)) / tau
+        do iline=1,nlin
+           t_val = tau_arr(iline)
+           t_exp = exp(-min(t_val, 700.d0))
+           b_hi  = merge(1.d0 / max(t_val, 1.d-30), (1.d0 - t_exp) / max(t_val, 1.d-30), t_val.gt.700.d0)
+           b_hi  = min(b_hi, 1.d0)
+           b_lo  = 1.d0 - 0.5d0*t_val + t_val*t_val*(1.d0/6.d0)
+           beta(iline) = merge(b_hi, b_lo, t_val.gt.1.0d-5)
+           Jbar(iline) = beta(iline) * bg_bpl(iline)
+        enddo
         !
-        ! The only part of Jbar that we explicitly have to feed
-        ! into the statistical equilibrium equations is the 
-        ! external part:
+        ! Solve the statistical equilibrium equations using pre-assembled cmat
         !
-        Jbar(iline) = beta(iline) * bplanck(lines_tbg,lines_nu0(iline,ispec))
-        !
-     enddo ! End loop over lines
-     !
-     ! Solve the statistical equilibrium equations
-     !
-     call lines_solve_statequil(ispec,nlev,nlin,jbar,beta, &
-           lines_collisions_npartners_used(ispec),         &
-           lines_collisions_ntransmax,                     &
-           lines_collisions_ntrans(:,ispec),               &
-           lines_col_iup,lines_col_idown,                  &
-           lines_col_rateud,lines_col_ratedu,              &
-           levelpop,error)
+        call lines_solve_statequil(ispec,nlev,nlin,jbar,beta, &
+              1,1,dum_nt,dum_i1,dum_i1,dum_r1,dum_r1,         &
+              levelpop,error,cmat_in=cmat)
+     endif
      !
      ! In case of a serious (!) error, stop this iteration
      !
@@ -3769,12 +4019,15 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
      ! Check if we have flipflopping in any of the levels
      !
      doslow = .false.
-     do ilevel=1,nlev
-        if((levelpop(ilevel)-levelpopold(ilevel))*                  &
-           (levelpopold(ilevel)-levelpopold2(ilevel)).lt.0.d0) then
-           doslow = .true.
-        endif
-     enddo
+     if(.not.ng_just_applied) then
+        do ilevel=1,nlev
+           if((levelpop(ilevel)-levelpopold(ilevel))*                  &
+              (levelpopold(ilevel)-levelpopold2(ilevel)).lt.0.d0) then
+              doslow = .true.
+           endif
+        enddo
+     endif
+     ng_just_applied = .false.
      !
      ! If we have flipflopping in any of the levels, we do
      ! a slowdown of the convergence to prevent overshoot
@@ -3784,7 +4037,7 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
                    (1.d0-lines_solving_speed)*levelpopold
      endif
      !
-     ! Check if solution converged
+     ! Check if solution converged (always checked on an exact un-extrapolated step)
      !
      converge = 0
      if ( iter > 1 ) then 
@@ -3797,6 +4050,54 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
               converge = converge + 1
            endif
         enddo
+     endif
+     !
+     ! 3-point Ng acceleration (Olson, Auer & Buchler 1986) for slowly-converging cells
+     ! (iter >= 12, every 4 iterations): solves the exact same fixed-point equations;
+     ! convergence is only accepted on a subsequent exact LVG step verifying
+     ! |F(x) - x| / x <= lines_nonlte_convcrit.
+     !
+     if((converge.lt.nlev).and.(iter.ge.12).and.(mod(iter-8,4).eq.0).and. &
+        (.not.doslow).and.(.not.maser)) then
+        ng_a11 = 0.d0; ng_a12 = 0.d0; ng_a22 = 0.d0
+        ng_b1  = 0.d0; ng_b2  = 0.d0
+        do ilevel=1,nlev
+           ng_d0  = levelpop(ilevel)     - levelpopold(ilevel)
+           ng_d1  = levelpopold(ilevel)  - levelpopold2(ilevel)
+           ng_d2  = levelpopold2(ilevel) - levelpopold3(ilevel)
+           ng_D1v = ng_d0 - ng_d1
+           ng_D2v = ng_d0 - ng_d2
+           ng_w   = 1.d0 / (levelpop(ilevel) + 1.d-30)
+           ng_w   = ng_w * ng_w
+           ng_a11 = ng_a11 + ng_w * ng_D1v * ng_D1v
+           ng_a12 = ng_a12 + ng_w * ng_D1v * ng_D2v
+           ng_a22 = ng_a22 + ng_w * ng_D2v * ng_D2v
+           ng_b1  = ng_b1  + ng_w * ng_D1v * ng_d0
+           ng_b2  = ng_b2  + ng_w * ng_D2v * ng_d0
+        enddo
+        ng_det = ng_a11 * ng_a22 - ng_a12 * ng_a12
+        if((ng_a11.gt.0.d0).and.(ng_a22.gt.0.d0).and.(ng_det.gt.1.d-28*ng_a11*ng_a22)) then
+           ng_a = (ng_a22 * ng_b1 - ng_a12 * ng_b2) / ng_det
+           ng_b = (ng_a11 * ng_b2 - ng_a12 * ng_b1) / ng_det
+           if((abs(ng_a) + abs(ng_b)).lt.20.d0) then
+              ng_c   = 1.d0 - ng_a - ng_b
+              ng_ok  = .true.
+              ng_sum = 0.d0
+              do ilevel=1,nlev
+                 x_ng(ilevel) = ng_c*levelpop(ilevel) + ng_a*levelpopold(ilevel) + ng_b*levelpopold2(ilevel)
+                 if(x_ng(ilevel).le.1.d-30) then
+                    ng_ok = .false.
+                    exit
+                 endif
+                 ng_sum = ng_sum + x_ng(ilevel)
+              enddo
+              if(ng_ok.and.(abs(ng_sum - 1.d0).lt.1.d-2)) then
+                 ng_sum = 1.d0 / ng_sum
+                 levelpop(1:nlev) = x_ng(1:nlev) * ng_sum
+                 ng_just_applied  = .true.
+              endif
+           endif
+        endif
      endif
      !
      ! Calculate total population levels if convergence is achieved 
@@ -3817,7 +4118,14 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
         ! set the global maser warning flag
         !
         if(maser) then
+           !$OMP ATOMIC WRITE
            lines_maser_warning = .true.
+        endif
+        if(present(niter_out)) then
+           niter_out = niter_loc
+        else
+           !$OMP ATOMIC UPDATE
+           lines_lvgesc_nriter = lines_lvgesc_nriter + niter_loc
         endif
         !
         ! Exit the loop and the subroutine
@@ -3829,6 +4137,12 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
   ! Apparently no convergence
   !
 500 continue
+  if(present(niter_out)) then
+     niter_out = niter_loc
+  else
+     !$OMP ATOMIC UPDATE
+     lines_lvgesc_nriter = lines_lvgesc_nriter + niter_loc
+  endif
   !
   ! If lines_slowlvg_as_alternative==.true. then instead of giving a warning
   ! we do the old (slow but more stable) style LVG
@@ -3921,6 +4235,10 @@ subroutine lines_compute_lvgpop_li(ispec,nlev,nlin,npartner,npartnermax, &
   double precision :: levelpopold(nlev),lines_Tex(nlin)
   double precision :: collpartner_numden(1:npartnermax)
   integer :: indx(nlev),error
+  integer :: col_iup(lines_collisions_ntransmax,lines_collisions_npartners_used(ispec))
+  integer :: col_idown(lines_collisions_ntransmax,lines_collisions_npartners_used(ispec))
+  double precision :: col_rateud(lines_collisions_ntransmax,lines_collisions_npartners_used(ispec))
+  double precision :: col_ratedu(lines_collisions_ntransmax,lines_collisions_npartners_used(ispec))
   double precision :: dummyarr(1:nlin)
   double precision :: const1,const2,fgaus, newTex, convfactor, thisconvergefactor
   parameter(const1=hh/(4*pi))
@@ -3930,8 +4248,9 @@ subroutine lines_compute_lvgpop_li(ispec,nlev,nlin,npartner,npartnermax, &
   ! First, obtain the collisional rates for this molecule, at this
   ! temperature, for all the collision partners of this molecule
   !
-  call lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
-                               gast,collpartner_numden)
+  call lines_compute_collrates(ispec,nlev,nlin,lines_collisions_npartners_used(ispec),npartnermax, &
+                               gast,collpartner_numden,lines_collisions_ntransmax,                 &
+                               col_iup,col_idown,col_rateud,col_ratedu)
   !
   ! Set dummy array to 1
   !
@@ -4021,8 +4340,8 @@ subroutine lines_compute_lvgpop_li(ispec,nlev,nlin,npartner,npartnermax, &
            lines_collisions_npartners_used(ispec),             &
            lines_collisions_ntransmax,                         &
            lines_collisions_ntrans(:,ispec),                   &
-           lines_col_iup,lines_col_idown,                      &
-           lines_col_rateud,lines_col_ratedu,                  &
+           col_iup,col_idown,                                  &
+           col_rateud,col_ratedu,                              &
            levelpop,error)
      !
      ! Update excitation temperatures, and reset very small (or negative!) levelpop:
@@ -4133,42 +4452,29 @@ end subroutine lines_compute_lvgpop_li
 subroutine lines_compute_optthinpop(ispec,nlev,nlin,npartner,npartnermax, &
                                 gast,nrdens,collpartner_numden,levelpop)
   implicit none
-  integer :: nlev,nlin,ispec,itemp,itrans, iter, converge
-  integer :: iline,iup,idown,ilevel,npartner,npartnermax
-  double precision :: levelpop(1:nlev),gast,eps,dendivk,nrdens,dummy,gratio
+  integer :: nlev,nlin,ispec,npartner,npartnermax
+  double precision :: levelpop(1:nlev),gast,nrdens
   double precision :: collpartner_numden(1:npartnermax)
-  double precision :: jbar(1:nlin),beta(1:nlin)
-  integer :: indx(nlev),error
-  double precision :: const1,const2
-  parameter(const1=hh/(4*pi))
-  parameter(const2=cc*cc/(2*hh))
+  double precision :: jbar(1:nlin),beta(1:nlin),cmat(nlev,nlev),boltz(nlev)
+  integer :: error,dum_nt(1),dum_i1(1,1)
+  double precision :: dum_r1(1,1)
+  logical :: boltz_ok
   !
-  ! First, obtain the collisional rates for this molecule, at this
-  ! temperature, for all the collision partners of this molecule
+  ! Assemble collisional rate matrix directly (no temporary rate arrays)
   !
-  call lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
-                               gast,collpartner_numden)
-  !
-  ! For the moment we simply put the Jbar to zero. But in the future
-  ! it should be possible to put this to some value, for instance the
-  ! radiation from a nearby star or the interstellar radiation field.
-  ! Exactly how this is to be done is still being considered.
-  !
-  jbar(:) = 0.d0
-  !
-  ! We put the beta to 1.d0 everywhere
-  !
-  beta(:) = 1.d0
+  call lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
+                                collpartner_numden,cmat,boltz,boltz_ok)
+  jbar(:)     = 0.d0
+  beta(:)     = 1.d0
+  dum_nt(1)   = 0
+  dum_i1(1,1) = 0
+  dum_r1(1,1) = 0.d0
   !
   ! Solve the statistical equilibrium equations
   !
   call lines_solve_statequil(ispec,nlev,nlin,jbar,beta, &
-       lines_collisions_npartners_used(ispec),          &
-       lines_collisions_ntransmax,                      &
-       lines_collisions_ntrans(:,ispec),                &
-       lines_col_iup,lines_col_idown,                   &
-       lines_col_rateud,lines_col_ratedu,               &
-       levelpop,error)
+       1,1,dum_nt,dum_i1,dum_i1,dum_r1,dum_r1,          &
+       levelpop,error,cmat_in=cmat)
   !
   ! Check for error
   !
@@ -4193,6 +4499,7 @@ subroutine lines_compute_optthinpop(ispec,nlev,nlin,npartner,npartnermax, &
   ! Done...
   !
 end subroutine lines_compute_optthinpop
+
 
 
 !-------------------------------------------------------------------
@@ -5315,28 +5622,33 @@ subroutine lines_compute_maxlineshift()
      write(stdo,*) 'ERROR: Gas temperature must be set for lines'
      stop
   endif
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(icell,index) REDUCTION(max:gastmax) SCHEDULE(STATIC)
   do icell=1,nrcells
      index = cellindex(icell)
      if(gastemp(index).gt.gastmax) then
         gastmax = gastemp(index)
      endif
   enddo
+  !$OMP END PARALLEL DO
   lines_maxturbc = 0.d0
   if(.not.allocated(lines_microturb)) then
      write(stdo,*) 'ERROR: lines_microturb must be set for lines'
      stop
   endif
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(icell,index) REDUCTION(max:lines_maxturbc) SCHEDULE(STATIC)
   do icell=1,nrcells
      index = cellindex(icell)
      if(lines_microturb(index).gt.lines_maxturbc) then
         lines_maxturbc = lines_microturb(index)
      endif
   enddo
+  !$OMP END PARALLEL DO
   lines_maxveloc = 0.d0
   if(.not.allocated(gasvelocity)) then
      write(stdo,*) 'ERROR: gasvelocity must be set for lines'
      stop
   endif
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(icell,index,dummy) REDUCTION(max:lines_maxveloc) SCHEDULE(STATIC)
   do icell=1,nrcells
      index = cellindex(icell)
      dummy = gasvelocity(1,index)**2 + gasvelocity(2,index)**2 + gasvelocity(3,index)**2 
@@ -5345,6 +5657,7 @@ subroutine lines_compute_maxlineshift()
         lines_maxveloc = dummy
      endif
   enddo
+  !$OMP END PARALLEL DO
   lines_maxturbc = lines_maxturbc / cc
   lines_maxtempc = sqrt(2*kk*gastmax/(lines_umass_min))/cc
   lines_maxshift = lines_widthmargin * ( lines_maxtempc + lines_maxturbc ) + &
@@ -5373,30 +5686,18 @@ subroutine lines_compute_maxrellineshift()
   !
   lines_maxrelshift = 0.d0
   !
-  ! Visit all cells
+  ! Visit all cells in parallel
   !
+  !$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(icell,index,width_local,dv,relshift) &
+  !$OMP& REDUCTION(max:lines_maxrelshift) SCHEDULE(STATIC)
   do icell=1,nrcells
      index = cellindex(icell)
-     !
-     ! Compute the local line width in cm/s for the most massive molecule
-     ! in the current model
-     !
      width_local = sqrt(2*kk*gastemp(index)/lines_umass_max+lines_microturb(index)**2)
-     !
-     ! Compute the maximum velocity difference between this
-     ! cell and adjacent cells (maximum of the 2x3 directions)
-     !
      call lines_compute_velgradient(index,dv,maxdiff=.true.)
-     !
-     ! Take the ratio 
-     !
      relshift = dv / (width_local+1d-99)
-     !
-     ! Only find the maximal value
-     !
-     lines_maxrelshift = max(lines_maxrelshift,relshift)
-     !
+     if(relshift.gt.lines_maxrelshift) lines_maxrelshift = relshift
   enddo
+  !$OMP END PARALLEL DO
 end subroutine lines_compute_maxrellineshift
 
 
@@ -5435,8 +5736,6 @@ subroutine lines_ray1d_init_raytrace(action)
   !
   if(action.eq.0) then
      return
-  elseif(action.eq.1) then
-     if(allocated(lines_ray_doppler)) return
   endif
   !
   ! Check lines
@@ -5445,15 +5744,6 @@ subroutine lines_ray1d_init_raytrace(action)
      write(stdo,*) 'ERROR: Trying to initialize lines, but incl_lines=F'
      stop
   endif
-  !
-  ! First clean up things
-  !
-  if(allocated(lines_ray_levpop)) deallocate(lines_ray_levpop)
-  if(allocated(lines_ray_nrdens)) deallocate(lines_ray_nrdens)
-  if(allocated(lines_ray_temp)) deallocate(lines_ray_temp)
-  if(allocated(lines_ray_turb)) deallocate(lines_ray_turb)
-  if(allocated(lines_ray_doppler)) deallocate(lines_ray_doppler)
-  !lines_warn_lineleap = .false.
   !
   ! Check some basic things
   !
@@ -5470,44 +5760,60 @@ subroutine lines_ray1d_init_raytrace(action)
      stop
   endif
   !
-  ! Allocate the various arrays
-  !  
-  allocate(lines_ray_levpop(lines_maxnrlevels,lines_nr_species,ray_nsmax),STAT=ierr)
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_levpop(:,:,:).'
-     stop 
+  ! Allocate the thread-private ray arrays on every OpenMP thread
+  !
+  !$OMP PARALLEL PRIVATE(ierr)
+  if(.not.((action.eq.1).and.allocated(lines_ray_doppler))) then
+     if(allocated(lines_ray_levpop)) deallocate(lines_ray_levpop)
+     if(allocated(lines_ray_nrdens)) deallocate(lines_ray_nrdens)
+     if(allocated(lines_ray_temp)) deallocate(lines_ray_temp)
+     if(allocated(lines_ray_turb)) deallocate(lines_ray_turb)
+     if(allocated(lines_ray_doppler)) deallocate(lines_ray_doppler)
+     if(allocated(lines_ray_lorentz_delta)) deallocate(lines_ray_lorentz_delta)
+     allocate(lines_ray_levpop(lines_maxnrlevels,lines_nr_species,ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_levpop(:,:,:).'
+        stop
+     endif
+     allocate(lines_ray_nrdens(lines_nr_species,ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_nrdens(:,:).'
+        stop
+     endif
+     allocate(lines_ray_temp(ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_temp(:).'
+        stop
+     endif
+     allocate(lines_ray_turb(ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_turb(:).'
+        stop
+     endif
+     allocate(lines_ray_doppler(ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_doppler(:).'
+        stop
+     endif
+     allocate(lines_ray_lorentz_delta(ray_nsmax),STAT=ierr)
+     if(ierr.ne.0) then
+        write(stdo,*) 'ERROR in lines module: Could not allocate '
+        write(stdo,*) '      lines_ray_lorentz_delta(:).'
+        stop
+     endif
+     lines_ray_levpop        = 0.d0
+     lines_ray_nrdens        = 0.d0
+     lines_ray_temp          = 0.d0
+     lines_ray_turb          = 0.d0
+     lines_ray_doppler       = 0.d0
+     lines_ray_lorentz_delta = 0.d0
   endif
-  allocate(lines_ray_nrdens(lines_nr_species,ray_nsmax),STAT=ierr)
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_nrdens(:,:).'
-     stop 
-  endif
-  allocate(lines_ray_temp(ray_nsmax),STAT=ierr) 
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_temp(:).'
-     stop 
-  endif
-  allocate(lines_ray_turb(ray_nsmax),STAT=ierr) 
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_turb(:).'
-     stop 
-  endif
-  allocate(lines_ray_doppler(ray_nsmax),STAT=ierr) 
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_doppler(:).'
-     stop 
-  endif
-  allocate(lines_ray_lorentz_delta(ray_nsmax),STAT=ierr) 
-  if(ierr.ne.0) then
-     write(stdo,*) 'ERROR in lines module: Could not allocate '
-     write(stdo,*) '      lines_ray_lorentz_delta(:).'
-     stop 
-  endif
+  !$OMP END PARALLEL
   !
 end subroutine lines_ray1d_init_raytrace
 
@@ -5592,33 +5898,12 @@ subroutine lines_find_active_lines_linelist(nrfreq,&
         ! Scan the frequency grid between inu0 and inu1 to 
         ! check if this level must be included
         !
-        notdone = .true.
         do inu=inu0,inu1
-           if(notdone) then
-              !
-              ! Check the distance of this line to the 
-              ! current frequency
-              !
-              dummy = abs(1.d0-frequencies(inu)/lines_nu0(iline,ispec))
-              if(dummy.lt.maxshift) then
-                 !
-                 ! Yes, this line is within range, and has to be
-                 ! included.
-                 !
-                 active_nrlines(ispec) = active_nrlines(ispec) + 1
-                 active_lines(active_nrlines(ispec),ispec) = iline
-                 ! -------------------------------------------------------------------------------
-                 !  No need for this in linelist mode - Attila Juhasz
-                 ! -------------------------------------------------------------------------------
-                 ! 
-                 ! write(stdo,*)  '   In image: including Molecule', ispec, '  Transition',iline
-                 !                 ilevel=lines_levelup(iline,ispec)
-                 !                 active_dummy(ilevel) = 1
-                 !                 ilevel=lines_leveldown(iline,ispec)
-                 !                 active_dummy(ilevel) = 1
-                 ! -------------------------------------------------------------------------------
-                 notdone = .false.
-              endif
+           dummy = abs(1.d0-frequencies(inu)*lines_inv_nu0(iline,ispec))
+           if(dummy.lt.maxshift) then
+              active_nrlines(ispec) = active_nrlines(ispec) + 1
+              active_lines(active_nrlines(ispec),ispec) = iline
+              exit
            endif
         enddo
      enddo
@@ -5695,47 +5980,24 @@ subroutine lines_find_active_lines_levels(nrfreq,&
         ! Scan the frequency grid between inu0 and inu1 to 
         ! check if this level must be included
         !
-        notdone = .true.
         do inu=inu0,inu1
-           if(notdone) then
-              !
-              ! Check the distance of this line to the 
-              ! current frequency
-              !
-              dummy = abs(1.d0-frequencies(inu)/lines_nu0(iline,ispec))
-              if(dummy.lt.maxshift) then
-                 !
-                 ! Yes, this line is within range, and has to be
-                 ! included.
-                 !
-                 notdone = .false.
-                 !
-                 ! Find the line in the subset
-                 !
-                 do while((lines_lines_subset(ilinesub,ispec).lt.iline).and.&
-                      (ilinesub.lt.lines_nrlines_subset(ispec)))
-                    ilinesub = ilinesub + 1
-                 enddo
-                 if(lines_lines_subset(ilinesub,ispec).eq.iline) then
-                    !
-                    ! Yes, this line is in the subset
-                    !
-                    active_nrlines(ispec) = active_nrlines(ispec) + 1
-                    active_lines(active_nrlines(ispec),ispec) = iline
-                    ! write(stdo,*)  '   In image: including Molecule', ispec, '  Transition',iline
-                    ilevel=lines_levelup(iline,ispec)
-                    active_dummy(ilevel) = 1
-                    ilevel=lines_leveldown(iline,ispec)
-                    active_dummy(ilevel) = 1
-                 else
-                    !
-                    ! No, this line is not in the subset, so we must
-                    ! warn, because the line will not appear in the
-                    ! spectrum even though it should (physically) appear.
-                    !
-                    write(stdo,*) 'WARNING: imol=',ispec,' iline=',iline,' in wavelength range, but not in subset!'
-                 endif
+           dummy = abs(1.d0-frequencies(inu)*lines_inv_nu0(iline,ispec))
+           if(dummy.lt.maxshift) then
+              do while((lines_lines_subset(ilinesub,ispec).lt.iline).and.&
+                   (ilinesub.lt.lines_nrlines_subset(ispec)))
+                 ilinesub = ilinesub + 1
+              enddo
+              if(lines_lines_subset(ilinesub,ispec).eq.iline) then
+                 active_nrlines(ispec) = active_nrlines(ispec) + 1
+                 active_lines(active_nrlines(ispec),ispec) = iline
+                 ilevel=lines_levelup(iline,ispec)
+                 active_dummy(ilevel) = 1
+                 ilevel=lines_leveldown(iline,ispec)
+                 active_dummy(ilevel) = 1
+              else
+                 write(stdo,*) 'WARNING: imol=',ispec,' iline=',iline,' in wavelength range, but not in subset!'
               endif
+              exit
            endif
         enddo
      enddo
@@ -6100,14 +6362,14 @@ end subroutine lines_automatic_subset_selection
 !----------------------------------------------------------------------------
 subroutine lines_serial_addto_jnu_alpnu(nrfreq,inu0,inu1,freq,src,alp)
   implicit none
+!GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
   integer :: inu,iline,ilinesub,ierr,ispec,nrfreq,inu0,inu1,itemp
   doubleprecision :: src(1:nrfreq),alp(1:nrfreq),freq(1:nrfreq)
-  doubleprecision :: dummy,nup,ndown,eps
-  doubleprecision :: bdu,bud,gratio,a,dnu,phi
-  doubleprecision :: dum,alpha,x,y
-  doubleprecision :: const1,const2
-  parameter(const1=hh/(4*pi))
-  parameter(const2=cc*cc/(2*hh))
+  doubleprecision :: psum_local(lines_nr_species)
+  doubleprecision :: nup,ndown,eps,a,inv_a,nu0,nu0_dop,alpha,phi_norm,phi
+  doubleprecision :: jbase,alpbase,x,x2,y,dum,dop_ray,t_ray,turb2,lor_d
+  logical :: has_maser
+  doubleprecision, parameter :: inv_sqrtpi = 1.d0 / sqrtpi
   !
   ! Checks
   !
@@ -6149,140 +6411,108 @@ subroutine lines_serial_addto_jnu_alpnu(nrfreq,inu0,inu1,freq,src,alp)
            else
               itemp = 1
               eps   = 0.d0
+              !$OMP ATOMIC WRITE
               lines_pfunc_outofrange = .true.
            endif
            if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
            !
            ! Construct the partition function by linear interpolation in the table
            !
-           lines_psum_local(ispec) =                              &
+           psum_local(ispec) =                                    &
                 (1-eps)*lines_partition_function(itemp,ispec) +   &
                     eps*lines_partition_function(itemp+1,ispec)
         endif
      enddo
   endif
   !
-  ! Now loop over frequency
+  ! Loop over species -> active lines -> frequency (hoists sqrt, LTE pop, Einstein B, line center)
   !
-  do inu=inu0,inu1
+  t_ray     = lines_ray_temp(1)
+  turb2     = lines_ray_turb(1) * lines_ray_turb(1)
+  dop_ray   = lines_ray_doppler(1)
+  has_maser = .false.
+  if(lines_profile.eq.1) lor_d = lines_ray_lorentz_delta(1)
+  !
+  do ispec=1,lines_nr_species
+     if(active_nrlines(ispec).le.0) cycle
+     a     = sqrt(turb2 + 2.d0*kk*t_ray/lines_umass(ispec))
+     inv_a = cc / a
      !
-     ! Loop over actively contributing lines
-     !
-     do ispec=1,lines_nr_species
+     do ilinesub=1,active_nrlines(ispec)
+        iline = active_lines(ilinesub,ispec)
+        if(lines_species_fullmolec(ispec)) then
+           nup   = lines_ray_levpop(lines_levelup(iline,ispec),ispec,1)
+           ndown = lines_ray_levpop(lines_leveldown(iline,ispec),ispec,1)
+        else
+           call lines_linelist_compute_ltepop(ispec,iline,         &
+                lines_ray_nrdens(ispec,1),t_ray,                   &
+                psum_local(ispec),ndown,nup)
+        endif
+        if((nup.eq.0.d0).and.(ndown.eq.0.d0)) cycle
         !
-        ! Compute Gaussian line width
+        nu0      = lines_nu0(iline,ispec)
+        nu0_dop  = nu0 * dop_ray
+        alpha    = inv_a * lines_inv_nu0(iline,ispec)
+        phi_norm = alpha * inv_sqrtpi
+        jbase    = lines_jcoef(iline,ispec) * nup
+        alpbase  = lines_acoef_d(iline,ispec) * ndown - lines_acoef_u(iline,ispec) * nup
         !
-        a = sqrt(lines_ray_turb(1)**2 + 2*kk*lines_ray_temp(1)/lines_umass(ispec))
-        !
-        ! Loop over all active lines
-        !
-        do ilinesub=1,active_nrlines(ispec)
-           !
-           ! Get line index
-           !
-           iline = active_lines(ilinesub,ispec)
-           !
-           ! To get the populations and statistical weights, we must 
-           ! distinguish between molecules that have level data and
-           ! those that have linelists.
-           !
-           if(lines_species_fullmolec(ispec)) then
-              !
-              ! Level data available, and populations have been computed.
-              !
-              ! Find the upper and lower level population
-              !
-              nup   = lines_ray_levpop(lines_levelup(iline,ispec),ispec,1)
-              ndown = lines_ray_levpop(lines_leveldown(iline,ispec),ispec,1)
-              !
-              ! Ratio of degenerations
-              !
-              gratio = lines_level_gdeg(lines_levelup(iline,ispec),ispec) /   &
-                       lines_level_gdeg(lines_leveldown(iline,ispec),ispec)
+        if(lines_profile.eq.0) then
+           if(alpbase.ge.0.d0) then
+              !$OMP SIMD PRIVATE(inu,x,x2,phi)
+              do inu=inu0,inu1
+                 x   = alpha * ((freq(inu) - nu0) - nu0_dop)
+                 x2  = x * x
+                 phi = merge(phi_norm * exp(-min(x2, 745.d0)), 0.d0, x2.lt.745.d0)
+                 src(inu) = src(inu) + jbase * phi
+                 alp(inu) = alp(inu) + alpbase * phi
+              enddo
            else
-              !
-              ! Line list molecule. We must compute the levels on-the-fly
-              !
-              call lines_linelist_compute_ltepop(ispec,iline,         &
-                   lines_ray_nrdens(ispec,1),lines_ray_temp(1),       &
-                   lines_psum_local(ispec),ndown,nup)
-              !
-              ! The ratio of statistical weights:
-              !
-              gratio = lines_linelist_gup(iline,ispec) /              &
-                       lines_linelist_gdown(iline,ispec)
-              !
+              do inu=inu0,inu1
+                 x  = alpha * ((freq(inu) - nu0) - nu0_dop)
+                 x2 = x * x
+                 if(x2.lt.745.d0) then
+                    phi      = phi_norm * exp(-x2)
+                    src(inu) = src(inu) + jbase * phi
+                    dum      = alpbase * phi
+                    if(dum.lt.0.d0) then
+                       dum       = 1d-60
+                       has_maser = .true.
+                    endif
+                    alp(inu) = alp(inu) + dum
+                 endif
+              enddo
            endif
-           !
-           ! Compute distance from line center
-           !
-           ! Note: doppler positive means moving toward observer, hence
-           !       the minus sign
-           !
-           dnu   = freq(inu) - lines_nu0(iline,ispec) - &
-                   lines_ray_doppler(1)*lines_nu0(iline,ispec)
-           !
-           ! Now we have to choose the line profile
-           !
-           select case(lines_profile)
-           case(0)
-              !
-              ! Gaussian profile
-              !
-              phi   = exp(-(cc*dnu/(lines_nu0(iline,ispec)*a))**2) * &
-                            cc / (a*lines_nu0(iline,ispec)*sqrtpi)
-           case(1)
-              !
-              ! Voigt profile
-              ! Note: the lines_ray_lorentz_delta must be set.
-              ! (Added by Thomas Peters 2011)
-              !
-              alpha = cc / a / lines_nu0(iline,ispec)
-              x     = alpha * dnu
-              y     = alpha * lines_ray_lorentz_delta(1)
-              phi   = ( alpha / sqrtpi ) * voigt_humlicek(x,y)
-           end select
-           !
-           ! The j_nu is now:
-           !
-           !                 h nu_0
-           !          j_nu = ------ n_up A_ud phi(nu)
-           !                  4 pi
-           !
-           src(inu) = src(inu) +                                   &
-                const1 * lines_nu0(iline,ispec) * phi *            &
-                lines_aud(iline,ispec) * nup 
-           !
-           ! Compute the Bud and Bdu
-           !
-           bud = lines_aud(iline,ispec) * const2 / lines_nu0(iline,ispec)**3
-           bdu = bud * gratio
-           !
-           ! The alpha_nu is now:
-           !
-           !                 h nu_0
-           !      alpha_nu = ------ ( n_down B_du - n_up B_ud ) phi(nu)
-           !                  4 pi
-           !
-           dum      = const1 * lines_nu0(iline,ispec) * phi *      &
-                      ( bdu * ndown - bud * nup )
-           !
-           ! As of version 0.36 we prevent masering here.
-           !
-           if(dum.lt.0.d0) then
-              dum = 1d-60
-              lines_maser_warning = .true.
+        else
+           y = alpha * lor_d
+           if(alpbase.ge.0.d0) then
+              do inu=inu0,inu1
+                 x        = alpha * ((freq(inu) - nu0) - nu0_dop)
+                 phi      = phi_norm * voigt_humlicek(x,y)
+                 src(inu) = src(inu) + jbase * phi
+                 alp(inu) = alp(inu) + alpbase * phi
+              enddo
+           else
+              do inu=inu0,inu1
+                 x        = alpha * ((freq(inu) - nu0) - nu0_dop)
+                 phi      = phi_norm * voigt_humlicek(x,y)
+                 src(inu) = src(inu) + jbase * phi
+                 dum      = alpbase * phi
+                 if(dum.lt.0.d0) then
+                    dum       = 1d-60
+                    has_maser = .true.
+                 endif
+                 alp(inu) = alp(inu) + dum
+              enddo
            endif
-           !
-           ! Add to alp
-           !
-           alp(inu) = alp(inu) + dum
-           !
-        enddo
+        endif
      enddo
-     !
-     ! Check that the opacity is non-negative. We do not allow masers!
-     !
+  enddo
+  if(has_maser) then
+     !$OMP ATOMIC WRITE
+     lines_maser_warning = .true.
+  endif
+  do inu=inu0,inu1
      if(alp(inu).lt.0.d0) then
         write(stdo,*) 'PROBLEM: Encountered negative opacity in lines!'
         write(stdo,*) '         Aborting...'
@@ -6517,6 +6747,7 @@ subroutine lines_get_active_nup_ndown(nlines,nup,ndown)
    implicit none
    integer :: iline,ilinesub,ispec,nlines,icnt,itemp
    doubleprecision :: nup(1:nlines),ndown(1:nlines)
+   doubleprecision :: psum_local(lines_nr_species)
    doubleprecision :: nu,nd
    doubleprecision :: gratio,eps
    !
@@ -6560,13 +6791,14 @@ subroutine lines_get_active_nup_ndown(nlines,nup,ndown)
             else
                itemp = 1
                eps   = 0.d0
+               !$OMP ATOMIC WRITE
                lines_pfunc_outofrange = .true.
             endif
             if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
             !
             ! Construct the partition function by linear interpolation in the table
             !
-            lines_psum_local(ispec) =                              &
+            psum_local(ispec) =                                    &
                  (1-eps)*lines_partition_function(itemp,ispec) +   &
                      eps*lines_partition_function(itemp+1,ispec)
          endif
@@ -6609,7 +6841,7 @@ subroutine lines_get_active_nup_ndown(nlines,nup,ndown)
             !
             call lines_linelist_compute_ltepop(ispec,iline,         &
                  lines_ray_nrdens(ispec,1),lines_ray_temp(1),       &
-                 lines_psum_local(ispec),nd,nu)
+                 psum_local(ispec),nd,nu)
             ndown(icnt) = nd
             nup(icnt)   = nu
          endif
@@ -6638,137 +6870,146 @@ subroutine lines_jnu_anu_from_nup_ndown(nlines,nup,ndown,doppler,&
   implicit none
   integer :: icnt,nlines,iline,ispec,ilinesub
   doubleprecision :: nup(1:nlines),ndown(1:nlines)
-  double precision :: nu,anu,jnu,doppler,turb,temp,dnu,phi,a,alpha,x,y
-  double precision :: gratio,jbase,alpbase,bdu,bud
-  doubleprecision :: const1,const2
-  parameter(const1=hh/(4*pi))
-  parameter(const2=cc*cc/(2*hh))
-  icnt = 0
-  anu  = 0.d0
-  jnu  = 0.d0
+  double precision :: nu,anu,jnu,doppler,turb,temp,dnu,phi,a,inv_a,alpha,x,x2,y
+  double precision :: jbase,alpbase,nu0,turb2,lor_d
+  logical :: has_maser
+  doubleprecision, parameter :: inv_sqrtpi = 1.d0 / sqrtpi
+  icnt      = 0
+  anu       = 0.d0
+  jnu       = 0.d0
+  turb2     = turb * turb
+  has_maser = .false.
+  if(lines_profile.eq.1) lor_d = lines_ray_lorentz_delta(1)
   do ispec=1,lines_nr_species
-     !
-     ! Compute the line width from (unresolved=subgrid) turbulence and 
-     ! the gas temperature, assuming that these are the only intrinsic 
-     ! broadning processes
-     !
-     a     = sqrt(turb**2 + 2*kk*temp/lines_umass(ispec))
-     !
-     ! Only include this molecule if a.gt.0. A zero a means that the molecule
-     ! is not included here.
-     !
+     if(active_nrlines(ispec).le.0) cycle
+     a = sqrt(turb2 + 2.d0*kk*temp/lines_umass(ispec))
      if(a.gt.0.d0) then
-        !
-        ! Now for each line of this molecule
-        !
+        inv_a = cc / a
         do ilinesub=1,active_nrlines(ispec)
-           !
-           ! Increase counter
-           !
-           icnt  = icnt + 1
-           if(icnt.gt.nlines) then
-              write(stdo,*) 'INTERNAL ERROR: In preparing doppler catch: Nr of lines inconsistent. Warn author.'
-              stop
+           icnt = icnt + 1
+           if(debug_check_all.eq.1) then
+              if(icnt.gt.nlines) then
+                 write(stdo,*) 'INTERNAL ERROR: In preparing doppler catch: Nr of lines inconsistent. Warn author.'
+                 stop
+              endif
            endif
-           !
-           ! Get line index
-           !
            iline = active_lines(ilinesub,ispec)
-           !
-           ! Compute distance from line center
-           !
-           ! Note: doppler positive means moving toward observer, hence
-           !       the minus sign
-           !
-           dnu   = nu - lines_nu0(iline,ispec) - &
-                        doppler*lines_nu0(iline,ispec)
-           !
-           ! Now we have to choose the line profile
-           !
-           select case(lines_profile)
-           case(0)
-              !
-              ! Gaussian profile
-              !
-              phi   = exp(-(cc*dnu/(lines_nu0(iline,ispec)*a))**2) * &
-                            cc / (a*lines_nu0(iline,ispec)*sqrtpi)
-           case(1)
-              !
-              ! Voigt profile
-              ! Note: the lines_ray_lorentz_delta must be set.
-              ! (Added by Thomas Peters 2011)
-              !
-              alpha = cc / a / lines_nu0(iline,ispec)
-              x     = alpha * dnu
-              y     = alpha * lines_ray_lorentz_delta(1)
-              phi   = ( alpha / sqrtpi ) * voigt_humlicek(x,y)
-           end select
-           !
-           ! The ratio of statistical weights:
-           !
-           if(lines_species_fullmolec(ispec)) then
-              !
-              ! Full molecule
-              !
-              gratio = lines_level_gdeg(lines_levelup(iline,ispec),ispec) /   &
-                       lines_level_gdeg(lines_leveldown(iline,ispec),ispec)
+           nu0   = lines_nu0(iline,ispec)
+           dnu   = (nu - nu0) - doppler * nu0
+           alpha = inv_a * lines_inv_nu0(iline,ispec)
+           if(lines_profile.eq.0) then
+              x  = alpha * dnu
+              x2 = x * x
+              if(x2.ge.745.d0) cycle
+              phi = (alpha * inv_sqrtpi) * exp(-x2)
            else
-              !
-              ! Line list molecule
-              !
-              gratio = lines_linelist_gup(iline,ispec) /              &
-                       lines_linelist_gdown(iline,ispec)
-              !
+              x   = alpha * dnu
+              y   = alpha * lor_d
+              phi = (alpha * inv_sqrtpi) * voigt_humlicek(x,y)
            endif
-           !
-           ! Compute the Bud and Bdu
-           !
-           bud = lines_aud(iline,ispec) * const2 / lines_nu0(iline,ispec)**3
-           bdu = bud * gratio
-           !
-           ! The j_base is now 
-           !
-           !               h nu_0
-           !      j_base = ------ n_up A_ud
-           !                4 pi
-           !
-           jbase = const1 * lines_nu0(iline,ispec) * lines_aud(iline,ispec) * nup(icnt)
-           !
-           ! The alpha_base is now:
-           !
-           !                   h nu_0
-           !      alpha_base = ------ ( n_down B_du - n_up B_ud ) 
-           !                    4 pi
-           !
-           alpbase = const1 * lines_nu0(iline,ispec) * ( bdu * ndown(icnt) - bud * nup(icnt) )
-           !
-           ! As of version 0.36 we prevent masering here
-           !
+           jbase   = lines_jcoef(iline,ispec) * nup(icnt)
+           alpbase = lines_acoef_d(iline,ispec) * ndown(icnt) - &
+                     lines_acoef_u(iline,ispec) * nup(icnt)
            if(alpbase.lt.0.d0) then
-              alpbase = 1d-60
-              lines_maser_warning = .true.
+              alpbase   = 1d-60
+              has_maser = .true.
            endif
-           !
-           ! Add all line contributions to the anu and jnu
-           !
-           anu  = anu + alpbase * phi
-           jnu  = jnu + jbase * phi
-           !
+           anu = anu + alpbase * phi
+           jnu = jnu + jbase * phi
         enddo
      else
         icnt = icnt + active_nrlines(ispec)
      endif
   enddo
-  !
-  ! Do a stupidity check
-  !
-  if(icnt.ne.nlines) then
-     write(stdo,*) 'INTERNAL ERROR while computing a_nu and j_nu for lines nup, ndown:'
-     write(stdo,*) '      nr of active lines mismatch. Warn author.'
-     write(stdo,*) '      icnt = ',icnt,' nlines = ',nlines
-     stop
+  if(has_maser) then
+     !$OMP ATOMIC WRITE
+     lines_maser_warning = .true.
+  endif
+  if(debug_check_all.eq.1) then
+     if(icnt.ne.nlines) then
+        write(stdo,*) 'INTERNAL ERROR while computing a_nu and j_nu for lines nup, ndown:'
+        write(stdo,*) '      nr of active lines mismatch. Warn author.'
+        write(stdo,*) '      icnt = ',icnt,' nlines = ',nlines
+        stop
+     endif
   endif
 end subroutine lines_jnu_anu_from_nup_ndown
+
+
+!----------------------------------------------------------------------------
+!  MULTI-FREQUENCY VECTORIZED DOPPLER-CATCHING LINE EMISSIVITY & EXTINCTION
+!  Computes ln_anu(1:nf), ln_jnu(1:nf) across all nf channels in one pass
+!  with AVX2-vectorized Gaussian exp(-x^2).
+!----------------------------------------------------------------------------
+subroutine lines_jnu_anu_from_nup_ndown_multi(nlines,nup,ndown,doppler, &
+                                              turb,temp,nf,freqs,anu_m,jnu_m)
+  implicit none
+!GCC$ builtin (exp) attributes simd (notinbranch) if('x86_64')
+  integer, intent(in) :: nlines, nf
+  double precision, intent(in) :: nup(1:nlines), ndown(1:nlines)
+  double precision, intent(in) :: doppler, turb, temp, freqs(1:nf)
+  double precision, intent(out) :: anu_m(1:nf), jnu_m(1:nf)
+  integer :: icnt, iline, ispec, ilinesub, k
+  double precision :: a, inv_a, alpha, alpha_pi, nu0, nu0_shift, turb2, lor_d
+  double precision :: jbase, alpbase, dnu, x, x2, y, phi
+  logical :: has_maser
+  double precision, parameter :: inv_sqrtpi = 1.d0 / sqrtpi
+  !
+  icnt        = 0
+  anu_m(1:nf) = 0.d0
+  jnu_m(1:nf) = 0.d0
+  turb2       = turb * turb
+  has_maser   = .false.
+  if(lines_profile.eq.1) lor_d = lines_ray_lorentz_delta(1)
+  do ispec=1,lines_nr_species
+     if(active_nrlines(ispec).le.0) cycle
+     a = sqrt(turb2 + 2.d0*kk*temp/lines_umass(ispec))
+     if(a.gt.0.d0) then
+        inv_a = cc / a
+        do ilinesub=1,active_nrlines(ispec)
+           icnt    = icnt + 1
+           iline   = active_lines(ilinesub,ispec)
+           nu0     = lines_nu0(iline,ispec)
+           alpha   = inv_a * lines_inv_nu0(iline,ispec)
+           alpha_pi = alpha * inv_sqrtpi
+           jbase   = lines_jcoef(iline,ispec) * nup(icnt)
+           alpbase = lines_acoef_d(iline,ispec) * ndown(icnt) - &
+                     lines_acoef_u(iline,ispec) * nup(icnt)
+           if(alpbase.lt.0.d0) then
+              alpbase   = 1d-60
+              has_maser = .true.
+           endif
+           nu0_shift = doppler * nu0
+           if(lines_profile.eq.0) then
+              !$OMP SIMD PRIVATE(k,dnu,x,x2,phi)
+              do k=1,nf
+                 dnu = (freqs(k) - nu0) - nu0_shift
+                 x   = alpha * dnu
+                 x2  = x * x
+                 phi = merge(0.d0, alpha_pi * exp(-min(x2, 745.d0)), x2.ge.745.d0)
+                 anu_m(k) = anu_m(k) + alpbase * phi
+                 jnu_m(k) = jnu_m(k) + jbase * phi
+              enddo
+           else
+              y = alpha * lor_d
+              do k=1,nf
+                 dnu = (freqs(k) - nu0) - nu0_shift
+                 x   = alpha * dnu
+                 phi = alpha_pi * voigt_humlicek(x,y)
+                 anu_m(k) = anu_m(k) + alpbase * phi
+                 jnu_m(k) = jnu_m(k) + jbase * phi
+              enddo
+           endif
+        enddo
+     else
+        icnt = icnt + active_nrlines(ispec)
+     endif
+  enddo
+  if(has_maser) then
+     !$OMP ATOMIC WRITE
+     lines_maser_warning = .true.
+  endif
+end subroutine lines_jnu_anu_from_nup_ndown_multi
 
 
 !----------------------------------------------------------------------------
@@ -6851,95 +7092,104 @@ end subroutine lines_print_lineinfo
 !--------------------------------------------------------------------------
 function voigt_humlicek(x,y)
   implicit none
-  double precision :: x, y, s, voigt_humlicek, ax
-  COMPLEX*16 :: t, u, z
-  COMPLEX*16 :: APPROX1, APPROX2, APPROX3, APPROX4
+  double precision, intent(in) :: x, y
+  double precision :: voigt_humlicek
+  double precision :: ax, s, x2, y2, ur, ui, tr, ti
+  double precision :: nr, ni, dr, di, pr, pi_c, tmp, exp_part
+  integer :: ireg
   !
-  ! Four different approximations, as inline formulae
-  !
-  APPROX1(T)   = (T * .5641896) / (.5 + (T * T))
-  APPROX2(T,U) = (T * (1.410474 + U*.5641896))/ (.75 + (U *(3.+U)))
-  APPROX3(T)   = ( 16.4955 + T * (20.20933 + T * (11.96482 + &
-                 T * (3.778987 + 0.5642236*T)))) &
-                 / ( 16.4955 + T * (38.82363 + T * &
-                 (39.27121 + T * (21.69274 + T * (6.699398 + T))))) 
-  APPROX4(T,U) = (T * (36183.31 - U * (3321.99 - U * (1540.787 - U &
-                 *(219.031 - U *(35.7668 - U *(1.320522 - U * .56419)))))) &
-                 / (32066.6 - U * (24322.8 - U * (9022.23 - U * (2186.18 &
-                 - U * (364.219 - U * (61.5704 - U * (1.84144 - U))))))))
-  !
-  ! If y=0, then we have a Gaussian profile, so we are done quickly
+  ! Fast Gaussian path when y == 0
   !
   if(y.eq.0.d0) then
-     voigt_humlicek = exp(-x**2)
+     x2 = x * x
+     if(x2.ge.745.d0) then
+        voigt_humlicek = 0.d0
+     else
+        voigt_humlicek = exp(-x2)
+     endif
      return
   endif
   !
-  ! Voigt Profile...
+  ! Determine Humlicek (1982) region (pure double-precision real arithmetic)
   !
-  ! Distinguish different y-regimes
-  !
-  if(y.gt.15.d0) then
-     !
-     ! All points are in region I
-     !
-     t = cmplx(y,-x)
-     z = APPROX1(t)
-     !
-  elseif(y.ge.5.5d0) then
-     !
-     ! Points are in region I or region II
-     !
-     t  = cmplx(y,-x)
-     s  = abs(x) + y
-     if(s.ge.15.d0) then
-        z = APPROX1(t)
-     else
-        u = t * t
-        z = APPROX2(t,u)
-     endif
-     !
-  elseif(y.gt.0.75d0) then
-     t  = cmplx(y,-x)
-     s  = abs(x) + y
-     if(s.ge.15.d0) then
-        z = APPROX1(t)
-     elseif(s.lt.5.5d0) then
-        z = APPROX3(t)
-     else
-        u = t * t
-        z = APPROX2(t,u)
-     endif
+  ax = abs(x)
+  s  = ax + y
+  if(s.ge.15.d0) then
+     ireg = 1
+  elseif(s.ge.5.5d0) then
+     ireg = 2
+  elseif((y.gt.0.75d0).or.(y.ge.(0.195d0*ax - 0.176d0))) then
+     ireg = 3
   else
-     t  = cmplx(y,-x)
-     ax = abs(x)
-     s  = ax + y
-     if(s.ge.15.d0) then
-        !
-        ! region I
-        !
-        z = APPROX1(t)
-     elseif(s.ge.5.5d0) then
-        !
-        ! region II
-        !
-        u = t * t
-        z = APPROX2(t,u)
-     elseif(y.ge.(0.195d0*ax-0.176d0)) then
-        !
-        ! region III
-        !
-        z = APPROX3(t)
-     else
-        !
-        ! region IV
-        !
-        u = t * t
-        z = cdexp(u) - APPROX4(t,u)
-     endif
+     ireg = 4
   endif
   !
-  voigt_humlicek = real(z)
+  select case(ireg)
+  case(1)
+     if(s.gt.1.d100) then
+        voigt_humlicek = 0.5641896d0 * y / (x*x + y*y)
+        return
+     endif
+     nr =  0.5641896d0 * y
+     ni = -0.5641896d0 * x
+     dr =  0.5d0 + (y*y - x*x)
+     di = -2.d0 * x * y
+     voigt_humlicek = (nr*dr + ni*di) / (dr*dr + di*di)
+  case(2)
+     ur   = y*y - x*x
+     ui   = -2.d0 * x * y
+     pr   = 1.410474d0 + 0.5641896d0 * ur
+     pi_c = 0.5641896d0 * ui
+     nr   = y*pr + x*pi_c
+     ni   = y*pi_c - x*pr
+     pr   = 3.d0 + ur
+     dr   = 0.75d0 + ur*pr - ui*ui
+     di   = ui * (pr + ur)
+     voigt_humlicek = (nr*dr + ni*di) / (dr*dr + di*di)
+  case(3)
+     tr   = y
+     ti   = -x
+     nr   = 3.778987d0 + 0.5642236d0 * tr
+     ni   = 0.5642236d0 * ti
+     tmp  = 11.96482d0 + nr*tr - ni*ti; ni = nr*ti + ni*tr; nr = tmp
+     tmp  = 20.20933d0 + nr*tr - ni*ti; ni = nr*ti + ni*tr; nr = tmp
+     tmp  = 16.4955d0  + nr*tr - ni*ti; ni = nr*ti + ni*tr; nr = tmp
+     dr   = 6.699398d0 + tr
+     di   = ti
+     tmp  = 21.69274d0 + dr*tr - di*ti; di = dr*ti + di*tr; dr = tmp
+     tmp  = 39.27121d0 + dr*tr - di*ti; di = dr*ti + di*tr; dr = tmp
+     tmp  = 38.82363d0 + dr*tr - di*ti; di = dr*ti + di*tr; dr = tmp
+     tmp  = 16.4955d0  + dr*tr - di*ti; di = dr*ti + di*tr; dr = tmp
+     voigt_humlicek = (nr*dr + ni*di) / (dr*dr + di*di)
+  case(4)
+     x2 = x * x
+     y2 = y * y
+     ur = y2 - x2
+     ui = -2.d0 * x * y
+     if(ur.lt.-745.d0) then
+        exp_part = 0.d0
+     else
+        exp_part = exp(ur) * cos(ui)
+     endif
+     pr   = 1.320522d0 - 0.56419d0 * ur
+     pi_c = -0.56419d0 * ui
+     tmp  = 35.7668d0  - (pr*ur - pi_c*ui); pi_c = -(pr*ui + pi_c*ur); pr = tmp
+     tmp  = 219.031d0  - (pr*ur - pi_c*ui); pi_c = -(pr*ui + pi_c*ur); pr = tmp
+     tmp  = 1540.787d0 - (pr*ur - pi_c*ui); pi_c = -(pr*ui + pi_c*ur); pr = tmp
+     tmp  = 3321.99d0  - (pr*ur - pi_c*ui); pi_c = -(pr*ui + pi_c*ur); pr = tmp
+     tmp  = 36183.31d0 - (pr*ur - pi_c*ui); pi_c = -(pr*ui + pi_c*ur); pr = tmp
+     nr   = y*pr + x*pi_c
+     ni   = y*pi_c - x*pr
+     dr   = 1.84144d0  - ur
+     di   = -ui
+     tmp  = 61.5704d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     tmp  = 364.219d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     tmp  = 2186.18d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     tmp  = 9022.23d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     tmp  = 24322.8d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     tmp  = 32066.6d0  - (dr*ur - di*ui); di = -(dr*ui + di*ur); dr = tmp
+     voigt_humlicek = exp_part - (nr*dr + ni*di) / (dr*dr + di*di)
+  end select
   return
 end function voigt_humlicek
 
