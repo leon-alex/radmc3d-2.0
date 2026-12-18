@@ -8424,3 +8424,920 @@ int radmc_cam_ray_2nd_mlam_spher2d_avx2(
 }
 
 
+/* ============================================================================
+ * Step 5A: Inlined AVX2 Gaussian Line Profile & Doppler-Catching RT Kernels
+ *   1. radmc_lines_gauss_accum_avx2  (replaces libmvec exp(-x^2) in lines_module)
+ *   2. radmc_rt2nd_doppcatch_nojump_avx2 (replaces libmvec exp in no-jump RT)
+ * ============================================================================ */
+
+void radmc_lines_gauss_accum_avx2(
+    int nf, int is_first,
+    double nu0, double nu0_shift, double alpha,
+    double alp_fac, double j_fac,
+    const double * __restrict freqs,
+    double * __restrict anu_m,
+    double * __restrict jnu_m)
+{
+    int k = 0;
+#ifdef __AVX2__
+    const __m256d vnu0   = _mm256_set1_pd(nu0);
+    const __m256d vshift = _mm256_set1_pd(nu0_shift);
+    const __m256d valpha = _mm256_set1_pd(alpha);
+    const __m256d valpf  = _mm256_set1_pd(alp_fac);
+    const __m256d vjf    = _mm256_set1_pd(j_fac);
+    const __m256d v709   = _mm256_set1_pd(709.0);
+    const __m256d vzero  = _mm256_setzero_pd();
+
+    if (is_first) {
+        for (; k + 4 <= nf; k += 4) {
+            const __m256d dnu = _mm256_sub_pd(_mm256_sub_pd(_mm256_loadu_pd(freqs + k), vnu0), vshift);
+            const __m256d x   = _mm256_mul_pd(valpha, dnu);
+            const __m256d x2  = _mm256_mul_pd(x, x);
+            if (_mm256_movemask_pd(_mm256_cmp_pd(x2, v709, _CMP_LT_OQ)) == 0) {
+                _mm256_storeu_pd(anu_m + k, vzero);
+                _mm256_storeu_pd(jnu_m + k, vzero);
+            } else {
+                const __m256d e = exp_neg_avx2_pd(x2);
+                _mm256_storeu_pd(anu_m + k, _mm256_mul_pd(valpf, e));
+                _mm256_storeu_pd(jnu_m + k, _mm256_mul_pd(vjf, e));
+            }
+        }
+    } else {
+        for (; k + 4 <= nf; k += 4) {
+            const __m256d dnu = _mm256_sub_pd(_mm256_sub_pd(_mm256_loadu_pd(freqs + k), vnu0), vshift);
+            const __m256d x   = _mm256_mul_pd(valpha, dnu);
+            const __m256d x2  = _mm256_mul_pd(x, x);
+            if (_mm256_movemask_pd(_mm256_cmp_pd(x2, v709, _CMP_LT_OQ)) != 0) {
+                const __m256d e = exp_neg_avx2_pd(x2);
+                _mm256_storeu_pd(anu_m + k, _mm256_fmadd_pd(valpf, e, _mm256_loadu_pd(anu_m + k)));
+                _mm256_storeu_pd(jnu_m + k, _mm256_fmadd_pd(vjf,   e, _mm256_loadu_pd(jnu_m + k)));
+            }
+        }
+    }
+    if (k < nf) {
+        const int rem = nf - k;
+        double x2_t[4] = {1000.0, 1000.0, 1000.0, 1000.0};
+        int any_lt = 0;
+        for (int r = 0; r < rem; ++r) {
+            const double dnu = (freqs[k + r] - nu0) - nu0_shift;
+            const double x   = alpha * dnu;
+            const double x2  = x * x;
+            x2_t[r] = x2;
+            if (x2 < 709.0) any_lt = 1;
+        }
+        if (any_lt) {
+            double e_t[4];
+            _mm256_storeu_pd(e_t, exp_neg_avx2_pd(_mm256_loadu_pd(x2_t)));
+            if (is_first) {
+                for (int r = 0; r < rem; ++r) {
+                    anu_m[k + r] = alp_fac * e_t[r];
+                    jnu_m[k + r] = j_fac * e_t[r];
+                }
+            } else {
+                for (int r = 0; r < rem; ++r) {
+                    anu_m[k + r] += alp_fac * e_t[r];
+                    jnu_m[k + r] += j_fac * e_t[r];
+                }
+            }
+        } else if (is_first) {
+            for (int r = 0; r < rem; ++r) {
+                anu_m[k + r] = 0.0;
+                jnu_m[k + r] = 0.0;
+            }
+        }
+        return;
+    }
+#endif
+    for (; k < nf; ++k) {
+        const double dnu = (freqs[k] - nu0) - nu0_shift;
+        const double x   = alpha * dnu;
+        const double x2  = x * x;
+        const double e   = (x2 < 745.0) ? exp(-x2) : 0.0;
+        if (is_first) {
+            anu_m[k] = alp_fac * e;
+            jnu_m[k] = j_fac * e;
+        } else if (e != 0.0) {
+            anu_m[k] += alp_fac * e;
+            jnu_m[k] += j_fac * e;
+        }
+    }
+}
+
+void radmc_rt2nd_doppcatch_nojump_avx2(
+    int nf, double half_ds,
+    const double * __restrict anu_p, const double * __restrict anu_c,
+    const double * __restrict jnu_p, const double * __restrict jnu_c,
+    const double * __restrict ln_anu_p, const double * __restrict ln_anu_c,
+    const double * __restrict ln_jnu_p, const double * __restrict ln_jnu_c,
+    double * __restrict intens)
+{
+    int k = 0;
+#ifdef __AVX2__
+    const __m256d vhds  = _mm256_set1_pd(half_ds);
+    const __m256d vone  = _mm256_set1_pd(1.0);
+    const __m256d v1e_9 = _mm256_set1_pd(1.0e-9);
+    const __m256d veps  = _mm256_set1_pd(1.0e-99);
+
+    for (; k + 4 <= nf; k += 4) {
+        const __m256d ap   = _mm256_add_pd(_mm256_loadu_pd(anu_p + k), _mm256_loadu_pd(ln_anu_p + k));
+        const __m256d ac   = _mm256_add_pd(_mm256_loadu_pd(anu_c + k), _mm256_loadu_pd(ln_anu_c + k));
+        const __m256d jp   = _mm256_add_pd(_mm256_loadu_pd(jnu_p + k), _mm256_loadu_pd(ln_jnu_p + k));
+        const __m256d jc   = _mm256_add_pd(_mm256_loadu_pd(jnu_c + k), _mm256_loadu_pd(ln_jnu_c + k));
+        const __m256d dtau = _mm256_mul_pd(_mm256_add_pd(ap, ac), vhds);
+        const __m256d in   = _mm256_loadu_pd(intens + k);
+        if (_mm256_movemask_pd(_mm256_cmp_pd(dtau, v1e_9, _CMP_GT_OQ)) == 0) {
+            const __m256d tmax = _mm256_mul_pd(_mm256_add_pd(jp, jc), vhds);
+            _mm256_storeu_pd(intens + k, _mm256_fmadd_pd(_mm256_sub_pd(vone, dtau), in, tmax));
+        } else {
+            const __m256d sp = _mm256_div_pd(jp, _mm256_add_pd(ap, veps));
+            const __m256d sc = _mm256_div_pd(jc, _mm256_add_pd(ac, veps));
+            _mm256_storeu_pd(intens + k, rt2nd_step4_general(in, ap, ac, sp, sc, jp, jc, vhds, 1));
+        }
+    }
+    if (k < nf) {
+        const int rem = nf - k;
+        double ap_t[4] = {0,0,0,0}, ac_t[4] = {0,0,0,0};
+        double jp_t[4] = {0,0,0,0}, jc_t[4] = {0,0,0,0};
+        double sp_t[4] = {0,0,0,0}, sc_t[4] = {0,0,0,0}, in_t[4] = {0,0,0,0};
+        for (int r = 0; r < rem; ++r) {
+            const int idx = k + r;
+            const double apv = anu_p[idx] + ln_anu_p[idx];
+            const double acv = anu_c[idx] + ln_anu_c[idx];
+            const double jpv = jnu_p[idx] + ln_jnu_p[idx];
+            const double jcv = jnu_c[idx] + ln_jnu_c[idx];
+            ap_t[r] = apv; ac_t[r] = acv; jp_t[r] = jpv; jc_t[r] = jcv;
+            sp_t[r] = jpv / (apv + 1.0e-99);
+            sc_t[r] = jcv / (acv + 1.0e-99);
+            in_t[r] = intens[idx];
+        }
+        const __m256d res = rt2nd_step4_general(
+            _mm256_loadu_pd(in_t), _mm256_loadu_pd(ap_t), _mm256_loadu_pd(ac_t),
+            _mm256_loadu_pd(sp_t), _mm256_loadu_pd(sc_t), _mm256_loadu_pd(jp_t),
+            _mm256_loadu_pd(jc_t), vhds, 1);
+        _mm256_storeu_pd(in_t, res);
+        for (int r = 0; r < rem; ++r) intens[k + r] = in_t[r];
+        return;
+    }
+#endif
+    for (; k < nf; ++k) {
+        const double ap = anu_p[k] + ln_anu_p[k];
+        const double ac = anu_c[k] + ln_anu_c[k];
+        const double jp = jnu_p[k] + ln_jnu_p[k];
+        const double jc = jnu_c[k] + ln_jnu_c[k];
+        const double sp = jp / (ap + 1.0e-99);
+        const double sc = jc / (ac + 1.0e-99);
+        intens[k] = rt2nd_step1_scalar(intens[k], ap, ac, sp, sc, jp, jc, half_ds, 1);
+    }
+}
+
+
+/* ============================================================================
+ * Step 5B: 4-Cell Batched AVX2 LVG & OptThin Statistical-Equilibrium Solver
+ *
+ * Exploits the M-matrix theorem for statistical equilibrium:
+ *   Eliminating ground state p_1 via z_j = p_{j+1} / p_1 (j = 0..m-1, m = nlev-1)
+ *   yields (-B) z = c, where (-B) is an m x m column-diagonally dominant M-matrix
+ *   (positive diagonals, non-positive off-diagonals, non-negative column sums)
+ *   and c >= 0. By the M-matrix Schur-complement theorem, Gaussian elimination
+ *   without pivoting is unconditionally stable with strictly positive pivots
+ *   u_{kk} > 0 and zero pivot growth.
+ *
+ * Packs 4 independent grid cells into the 4 lanes of each __m256d (100% SIMD
+ * utilization across all k = 0..m-1, 4-row register-blocked unit-stride FMA).
+ * Any cell encountering a singular/disconnected pivot, out-of-range temperature,
+ * underflowing Boltzmann factor, negative population, or non-convergence sets its
+ * bit in the returned fallback_mask for exact scalar Fortran fallback.
+ * ============================================================================ */
+
+#ifdef __AVX2__
+static inline int mmat_solve4_avx2(int m, double * __restrict A,
+                                   double * __restrict rhs,
+                                   double * __restrict invd,
+                                   int amask)
+{
+    const __m256d vone = _mm256_set1_pd(1.0);
+    const __m256d vtny = _mm256_set1_pd(1.0e-300);
+    const size_t stride = (size_t)m * 4;
+    int bad_mask = 0;
+
+    int k = 0;
+    /* Rank-2 x 4-row register-blocked elimination: halves L1 load/store traffic */
+    for (; k + 2 <= m; k += 2) {
+        double * __restrict rk0 = A + (size_t)(k + 0) * stride;
+        double * __restrict rk1 = A + (size_t)(k + 1) * stride;
+        const size_t ok0 = (size_t)(k + 0) * 4;
+        const size_t ok1 = (size_t)(k + 1) * 4;
+
+        /* Step k: pivot check + eliminate row k+1 using row k */
+        const __m256d piv0 = _mm256_load_pd(rk0 + ok0);
+        const __m256d okm0 = _mm256_cmp_pd(piv0, vtny, _CMP_GT_OQ);
+        const int okb0     = _mm256_movemask_pd(okm0);
+        if (__builtin_expect((okb0 & amask) != amask, 0)) {
+            bad_mask |= (amask & ~okb0);
+            amask &= okb0;
+            if (amask == 0) return bad_mask;
+        }
+        const __m256d inv_p0 = _mm256_div_pd(vone, _mm256_blendv_pd(vone, piv0, okm0));
+        _mm256_store_pd(invd + ok0, inv_p0);
+        const __m256d rhsk0 = _mm256_load_pd(rhs + ok0);
+
+        const __m256d l10 = _mm256_mul_pd(_mm256_load_pd(rk1 + ok0), inv_p0);
+        const __m256d rhsk1 = _mm256_fnmadd_pd(l10, rhsk0, _mm256_load_pd(rhs + ok1));
+        _mm256_store_pd(rhs + ok1, rhsk1);
+        for (int j = k + 1; j < m; ++j) {
+            const size_t oj = (size_t)j * 4;
+            _mm256_store_pd(rk1 + oj, _mm256_fnmadd_pd(l10, _mm256_load_pd(rk0 + oj), _mm256_load_pd(rk1 + oj)));
+        }
+
+        /* Step k+1: pivot check on updated row k+1 */
+        const __m256d piv1 = _mm256_load_pd(rk1 + ok1);
+        const __m256d okm1 = _mm256_cmp_pd(piv1, vtny, _CMP_GT_OQ);
+        const int okb1     = _mm256_movemask_pd(okm1);
+        if (__builtin_expect((okb1 & amask) != amask, 0)) {
+            bad_mask |= (amask & ~okb1);
+            amask &= okb1;
+            if (amask == 0) return bad_mask;
+        }
+        const __m256d inv_p1 = _mm256_div_pd(vone, _mm256_blendv_pd(vone, piv1, okm1));
+        _mm256_store_pd(invd + ok1, inv_p1);
+        const __m256d ak01 = _mm256_load_pd(rk0 + ok1);
+
+        int i = k + 2;
+        for (; i + 4 <= m; i += 4) {
+            double * __restrict r0 = A + (size_t)(i + 0) * stride;
+            double * __restrict r1 = A + (size_t)(i + 1) * stride;
+            double * __restrict r2 = A + (size_t)(i + 2) * stride;
+            double * __restrict r3 = A + (size_t)(i + 3) * stride;
+            const __m256d l0a = _mm256_mul_pd(_mm256_load_pd(r0 + ok0), inv_p0);
+            const __m256d l1a = _mm256_mul_pd(_mm256_load_pd(r1 + ok0), inv_p0);
+            const __m256d l2a = _mm256_mul_pd(_mm256_load_pd(r2 + ok0), inv_p0);
+            const __m256d l3a = _mm256_mul_pd(_mm256_load_pd(r3 + ok0), inv_p0);
+            const __m256d l0b = _mm256_mul_pd(_mm256_fnmadd_pd(l0a, ak01, _mm256_load_pd(r0 + ok1)), inv_p1);
+            const __m256d l1b = _mm256_mul_pd(_mm256_fnmadd_pd(l1a, ak01, _mm256_load_pd(r1 + ok1)), inv_p1);
+            const __m256d l2b = _mm256_mul_pd(_mm256_fnmadd_pd(l2a, ak01, _mm256_load_pd(r2 + ok1)), inv_p1);
+            const __m256d l3b = _mm256_mul_pd(_mm256_fnmadd_pd(l3a, ak01, _mm256_load_pd(r3 + ok1)), inv_p1);
+            _mm256_store_pd(rhs + (size_t)(i + 0) * 4, _mm256_fnmadd_pd(l0b, rhsk1, _mm256_fnmadd_pd(l0a, rhsk0, _mm256_load_pd(rhs + (size_t)(i + 0) * 4))));
+            _mm256_store_pd(rhs + (size_t)(i + 1) * 4, _mm256_fnmadd_pd(l1b, rhsk1, _mm256_fnmadd_pd(l1a, rhsk0, _mm256_load_pd(rhs + (size_t)(i + 1) * 4))));
+            _mm256_store_pd(rhs + (size_t)(i + 2) * 4, _mm256_fnmadd_pd(l2b, rhsk1, _mm256_fnmadd_pd(l2a, rhsk0, _mm256_load_pd(rhs + (size_t)(i + 2) * 4))));
+            _mm256_store_pd(rhs + (size_t)(i + 3) * 4, _mm256_fnmadd_pd(l3b, rhsk1, _mm256_fnmadd_pd(l3a, rhsk0, _mm256_load_pd(rhs + (size_t)(i + 3) * 4))));
+            for (int j = k + 2; j < m; ++j) {
+                const size_t oj = (size_t)j * 4;
+                const __m256d a0j = _mm256_load_pd(rk0 + oj);
+                const __m256d a1j = _mm256_load_pd(rk1 + oj);
+                _mm256_store_pd(r0 + oj, _mm256_fnmadd_pd(l0b, a1j, _mm256_fnmadd_pd(l0a, a0j, _mm256_load_pd(r0 + oj))));
+                _mm256_store_pd(r1 + oj, _mm256_fnmadd_pd(l1b, a1j, _mm256_fnmadd_pd(l1a, a0j, _mm256_load_pd(r1 + oj))));
+                _mm256_store_pd(r2 + oj, _mm256_fnmadd_pd(l2b, a1j, _mm256_fnmadd_pd(l2a, a0j, _mm256_load_pd(r2 + oj))));
+                _mm256_store_pd(r3 + oj, _mm256_fnmadd_pd(l3b, a1j, _mm256_fnmadd_pd(l3a, a0j, _mm256_load_pd(r3 + oj))));
+            }
+        }
+        for (; i < m; ++i) {
+            double * __restrict r0 = A + (size_t)i * stride;
+            const __m256d l0a = _mm256_mul_pd(_mm256_load_pd(r0 + ok0), inv_p0);
+            const __m256d l0b = _mm256_mul_pd(_mm256_fnmadd_pd(l0a, ak01, _mm256_load_pd(r0 + ok1)), inv_p1);
+            _mm256_store_pd(rhs + (size_t)i * 4, _mm256_fnmadd_pd(l0b, rhsk1, _mm256_fnmadd_pd(l0a, rhsk0, _mm256_load_pd(rhs + (size_t)i * 4))));
+            for (int j = k + 2; j < m; ++j) {
+                const size_t oj = (size_t)j * 4;
+                const __m256d a0j = _mm256_load_pd(rk0 + oj);
+                const __m256d a1j = _mm256_load_pd(rk1 + oj);
+                _mm256_store_pd(r0 + oj, _mm256_fnmadd_pd(l0b, a1j, _mm256_fnmadd_pd(l0a, a0j, _mm256_load_pd(r0 + oj))));
+            }
+        }
+    }
+    if (k < m) {
+        double * __restrict rk = A + (size_t)k * stride;
+        const __m256d piv = _mm256_load_pd(rk + (size_t)k * 4);
+        const __m256d ok  = _mm256_cmp_pd(piv, vtny, _CMP_GT_OQ);
+        const int ok_bits = _mm256_movemask_pd(ok);
+        if (__builtin_expect((ok_bits & amask) != amask, 0)) {
+            bad_mask |= (amask & ~ok_bits);
+            amask &= ok_bits;
+            if (amask == 0) return bad_mask;
+        }
+        _mm256_store_pd(invd + (size_t)k * 4, _mm256_div_pd(vone, _mm256_blendv_pd(vone, piv, ok)));
+    }
+
+    for (int i = m - 1; i >= 0; --i) {
+        const double * __restrict ri = A + (size_t)i * stride;
+        __m256d s = _mm256_load_pd(rhs + (size_t)i * 4);
+        for (int j = i + 1; j < m; ++j) {
+            s = _mm256_fnmadd_pd(_mm256_load_pd(ri + (size_t)j * 4), _mm256_load_pd(rhs + (size_t)j * 4), s);
+        }
+        _mm256_store_pd(rhs + (size_t)i * 4, _mm256_mul_pd(s, _mm256_load_pd(invd + (size_t)i * 4)));
+    }
+    return bad_mask;
+}
+#endif
+
+int radmc_lvg_solve4_avx2(
+    int mode, int nlev, int nlin, int npartner, int ntransmax, int ntempmax,
+    int ld_pop, int active_mask, int has_len, int maxiter,
+    double convcrit, double solving_speed, double kk_over_umass, double cc_over_sqrtpi,
+    const double * __restrict gdeg,
+    const double * __restrict edivk,
+    const int * __restrict line_iup,
+    const int * __restrict line_idown,
+    const double * __restrict line_bdu,
+    const double * __restrict line_bud,
+    const double * __restrict line_aud,
+    const double * __restrict line_gratio,
+    const double * __restrict line_taucoef,
+    const double * __restrict line_acoef_u,
+    const double * __restrict line_inv_nu0,
+    const double * __restrict bg_bpl,
+    const int * __restrict col_ntemp,
+    const int * __restrict col_ntrans,
+    const double * __restrict col_temps,
+    const int * __restrict col_iup,
+    const int * __restrict col_idown,
+    const double * __restrict col_rates_t,
+    const double * __restrict gast4_in,
+    const double * __restrict nrdens4_in,
+    const double * __restrict velgrad4_in,
+    const double * __restrict lscale4_in,
+    const double * __restrict turb4_in,
+    const double * __restrict cnd4_in,
+    int * __restrict niter4_out,
+    int * __restrict maser4_out,
+    double * __restrict pop4_out)
+{
+#ifdef __AVX2__
+    if (nlev < 2 || nlev > 64 || nlin < 0 || nlin > 256 || npartner < 1 || npartner > 8) {
+        return active_mask & 15;
+    }
+    int amask = active_mask & 15;
+    int fallback_mask = 0;
+    if (amask == 0) return 0;
+
+    /* Find a valid donor lane to fill inactive lanes safely */
+    int donor = 0;
+    while (donor < 4 && !(amask & (1 << donor))) ++donor;
+    if (donor >= 4) return amask;
+
+    double gast4[4] __attribute__((aligned(32)));
+    double nrdens4[4] __attribute__((aligned(32)));
+    double vg4[4] __attribute__((aligned(32)));
+    double ls4[4] __attribute__((aligned(32)));
+    double tb4[4] __attribute__((aligned(32)));
+    for (int l = 0; l < 4; ++l) {
+        const int src = (amask & (1 << l)) ? l : donor;
+        gast4[l]   = gast4_in[src];
+        nrdens4[l] = nrdens4_in[src];
+        vg4[l]     = velgrad4_in[src];
+        ls4[l]     = has_len ? lscale4_in[src] : 0.0;
+        tb4[l]     = has_len ? turb4_in[src] : 0.0;
+        niter4_out[l] = 0;
+        maser4_out[l] = 0;
+        if ((amask & (1 << l)) && !(gast4[l] > 0.0)) {
+            fallback_mask |= (1 << l);
+            amask &= ~(1 << l);
+            gast4[l] = 10.0;
+        }
+    }
+    if (amask == 0) return fallback_mask;
+    /* Re-sanitize invalid lanes using a still-active donor */
+    donor = 0;
+    while (donor < 4 && !(amask & (1 << donor))) ++donor;
+    for (int l = 0; l < 4; ++l) {
+        if (!(amask & (1 << l))) {
+            gast4[l] = gast4[donor]; nrdens4[l] = nrdens4[donor];
+            vg4[l] = vg4[donor]; ls4[l] = ls4[donor]; tb4[l] = tb4[donor];
+        }
+    }
+
+    const int m = nlev - 1;
+    const size_t stride = (size_t)m * 4;
+    const size_t mat_bytes = (size_t)m * (size_t)m * 4 * sizeof(double);
+    const size_t rhs_bytes = (size_t)m * 4 * sizeof(double);
+
+    double cmat4[63 * 63 * 4] __attribute__((aligned(32)));
+    double Amat4[63 * 63 * 4] __attribute__((aligned(32)));
+    double crhs4[63 * 4] __attribute__((aligned(32)));
+    double cdiag4[63 * 4] __attribute__((aligned(32)));
+    double rhs4[63 * 4] __attribute__((aligned(32)));
+    double invd4[63 * 4] __attribute__((aligned(32)));
+    double boltz4[64 * 4] __attribute__((aligned(32)));
+    double invb4[64 * 4] __attribute__((aligned(32)));
+    double pop4[64 * 4] __attribute__((aligned(32)));
+    double pop_o1[64 * 4] __attribute__((aligned(32)));
+    double pop_o2[64 * 4] __attribute__((aligned(32)));
+    double pop_o3[64 * 4] __attribute__((aligned(32)));
+
+    const __m256d vzero  = _mm256_setzero_pd();
+    const __m256d vone   = _mm256_set1_pd(1.0);
+    const __m256d v1e_290 = _mm256_set1_pd(1.0e-290);
+    const __m256d vinvg  = _mm256_div_pd(vone, _mm256_load_pd(gast4));
+
+    /* 1. Compute Boltzmann factors boltz4[i] = gdeg[i] * exp(-edivk[i] / gast) */
+    int bok_bits = 15;
+    for (int i = 0; i < nlev; ++i) {
+        const __m256d x = _mm256_mul_pd(_mm256_set1_pd(edivk[i]), vinvg);
+        const __m256d b = _mm256_mul_pd(_mm256_set1_pd(gdeg[i]), exp_neg_avx2_pd(x));
+        _mm256_store_pd(boltz4 + (size_t)i * 4, b);
+        const __m256d ok = _mm256_cmp_pd(b, v1e_290, _CMP_GT_OQ);
+        bok_bits &= _mm256_movemask_pd(ok);
+        const __m256d sb = _mm256_blendv_pd(vone, b, ok);
+        _mm256_store_pd(invb4 + (size_t)i * 4, _mm256_div_pd(vone, sb));
+    }
+    if (__builtin_expect((bok_bits & amask) != amask, 0)) {
+        fallback_mask |= (amask & ~bok_bits);
+        amask &= bok_bits;
+        if (amask == 0) return fallback_mask;
+    }
+
+    /* 2. Assemble negated collisional submatrix cmat4 = -M(2:n,2:n) and crhs4 = M(2:n,1) */
+    memset(cmat4, 0, mat_bytes);
+    memset(crhs4, 0, rhs_bytes);
+    memset(cdiag4, 0, rhs_bytes);
+    double cdiag0[4] = {0.0, 0.0, 0.0, 0.0};
+
+    for (int p = 0; p < npartner; ++p) {
+        const int nt  = col_ntemp[p];
+        const int ntr = col_ntrans[p];
+        if (nt < 2 || ntr <= 0) continue;
+        const double * __restrict tarr = col_temps + (size_t)p * (size_t)ntempmax;
+        const int * __restrict ciup    = col_iup   + (size_t)p * (size_t)ntransmax;
+        const int * __restrict cidown  = col_idown + (size_t)p * (size_t)ntransmax;
+        const double * __restrict rp   = col_rates_t + (size_t)p * (size_t)ntempmax * (size_t)ntransmax;
+
+        int it[4];
+        double w0_a[4] __attribute__((aligned(32)));
+        double w1_a[4] __attribute__((aligned(32)));
+        int any_nz = 0;
+        for (int l = 0; l < 4; ++l) {
+            const int src = (amask & (1 << l)) ? l : donor;
+            const double T = gast4[src];
+            const double cnd = cnd4_in[(size_t)p * 4 + (size_t)src];
+            if (T >= tarr[nt - 1]) {
+                if (amask & (1 << l)) {
+                    fallback_mask |= (1 << l);
+                    amask &= ~(1 << l);
+                }
+                it[l] = 0; w0_a[l] = 0.0; w1_a[l] = 0.0;
+                continue;
+            }
+            int idx;
+            double eps;
+            if (T < tarr[0]) {
+                idx = 0; eps = 0.0;
+            } else {
+                int lo = 0, hi = nt - 1;
+                while (hi - lo > 1) {
+                    const int mid = (lo + hi) >> 1;
+                    if (T >= tarr[mid]) lo = mid; else hi = mid;
+                }
+                idx = lo;
+                eps = (T - tarr[idx]) / (tarr[idx + 1] - tarr[idx]);
+                if (eps < 0.0 || eps > 1.0) {
+                    if (amask & (1 << l)) {
+                        fallback_mask |= (1 << l);
+                        amask &= ~(1 << l);
+                    }
+                    it[l] = 0; w0_a[l] = 0.0; w1_a[l] = 0.0;
+                    continue;
+                }
+            }
+            it[l] = idx;
+            w0_a[l] = cnd * (1.0 - eps);
+            w1_a[l] = cnd * eps;
+            if (cnd != 0.0) any_nz = 1;
+        }
+        if (amask == 0) return fallback_mask;
+        if (!any_nz) continue;
+
+        const __m256d vw0 = _mm256_load_pd(w0_a);
+        const __m256d vw1 = _mm256_load_pd(w1_a);
+        const int same_it = (it[0] == it[1]) && (it[1] == it[2]) && (it[2] == it[3]);
+
+        if (same_it) {
+            const double * __restrict r0 = rp + (size_t)it[0] * (size_t)ntransmax;
+            const double * __restrict r1 = rp + (size_t)(it[0] + 1) * (size_t)ntransmax;
+            for (int tr = 0; tr < ntr; ++tr) {
+                const int iu = ciup[tr] - 1;
+                const int id = cidown[tr] - 1;
+                const __m256d vrud = _mm256_fmadd_pd(vw0, _mm256_set1_pd(r0[tr]),
+                                                     _mm256_mul_pd(vw1, _mm256_set1_pd(r1[tr])));
+                const __m256d vrdu = _mm256_mul_pd(vrud,
+                    _mm256_mul_pd(_mm256_load_pd(boltz4 + (size_t)iu * 4),
+                                  _mm256_load_pd(invb4  + (size_t)id * 4)));
+                if (id == 0) {
+                    const size_t u = (size_t)(iu - 1);
+                    _mm256_store_pd(crhs4 + u * 4, _mm256_add_pd(_mm256_load_pd(crhs4 + u * 4), vrdu));
+                    _mm256_store_pd(cdiag4 + u * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + u * 4), vrud));
+                    double tmp[4]; _mm256_storeu_pd(tmp, vrdu);
+                    for (int l = 0; l < 4; ++l) cdiag0[l] += tmp[l];
+                } else if (iu == 0) {
+                    const size_t d = (size_t)(id - 1);
+                    _mm256_store_pd(crhs4 + d * 4, _mm256_add_pd(_mm256_load_pd(crhs4 + d * 4), vrud));
+                    _mm256_store_pd(cdiag4 + d * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + d * 4), vrdu));
+                    double tmp[4]; _mm256_storeu_pd(tmp, vrud);
+                    for (int l = 0; l < 4; ++l) cdiag0[l] += tmp[l];
+                } else {
+                    const size_t u = (size_t)(iu - 1), d = (size_t)(id - 1);
+                    double * __restrict pud = cmat4 + u * stride + d * 4;
+                    double * __restrict pdu = cmat4 + d * stride + u * 4;
+                    _mm256_store_pd(pud, _mm256_sub_pd(_mm256_load_pd(pud), vrdu));
+                    _mm256_store_pd(pdu, _mm256_sub_pd(_mm256_load_pd(pdu), vrud));
+                    _mm256_store_pd(cdiag4 + u * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + u * 4), vrud));
+                    _mm256_store_pd(cdiag4 + d * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + d * 4), vrdu));
+                }
+            }
+        } else {
+            const double * __restrict r0_0 = rp + (size_t)it[0] * (size_t)ntransmax;
+            const double * __restrict r1_0 = rp + (size_t)(it[0] + 1) * (size_t)ntransmax;
+            const double * __restrict r0_1 = rp + (size_t)it[1] * (size_t)ntransmax;
+            const double * __restrict r1_1 = rp + (size_t)(it[1] + 1) * (size_t)ntransmax;
+            const double * __restrict r0_2 = rp + (size_t)it[2] * (size_t)ntransmax;
+            const double * __restrict r1_2 = rp + (size_t)(it[2] + 1) * (size_t)ntransmax;
+            const double * __restrict r0_3 = rp + (size_t)it[3] * (size_t)ntransmax;
+            const double * __restrict r1_3 = rp + (size_t)(it[3] + 1) * (size_t)ntransmax;
+            for (int tr = 0; tr < ntr; ++tr) {
+                const int iu = ciup[tr] - 1;
+                const int id = cidown[tr] - 1;
+                const __m256d vr0 = _mm256_set_pd(r0_3[tr], r0_2[tr], r0_1[tr], r0_0[tr]);
+                const __m256d vr1 = _mm256_set_pd(r1_3[tr], r1_2[tr], r1_1[tr], r1_0[tr]);
+                const __m256d vrud = _mm256_fmadd_pd(vw0, vr0, _mm256_mul_pd(vw1, vr1));
+                const __m256d vrdu = _mm256_mul_pd(vrud,
+                    _mm256_mul_pd(_mm256_load_pd(boltz4 + (size_t)iu * 4),
+                                  _mm256_load_pd(invb4  + (size_t)id * 4)));
+                if (id == 0) {
+                    const size_t u = (size_t)(iu - 1);
+                    _mm256_store_pd(crhs4 + u * 4, _mm256_add_pd(_mm256_load_pd(crhs4 + u * 4), vrdu));
+                    _mm256_store_pd(cdiag4 + u * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + u * 4), vrud));
+                    double tmp[4]; _mm256_storeu_pd(tmp, vrdu);
+                    for (int l = 0; l < 4; ++l) cdiag0[l] += tmp[l];
+                } else if (iu == 0) {
+                    const size_t d = (size_t)(id - 1);
+                    _mm256_store_pd(crhs4 + d * 4, _mm256_add_pd(_mm256_load_pd(crhs4 + d * 4), vrud));
+                    _mm256_store_pd(cdiag4 + d * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + d * 4), vrdu));
+                    double tmp[4]; _mm256_storeu_pd(tmp, vrud);
+                    for (int l = 0; l < 4; ++l) cdiag0[l] += tmp[l];
+                } else {
+                    const size_t u = (size_t)(iu - 1), d = (size_t)(id - 1);
+                    double * __restrict pud = cmat4 + u * stride + d * 4;
+                    double * __restrict pdu = cmat4 + d * stride + u * 4;
+                    _mm256_store_pd(pud, _mm256_sub_pd(_mm256_load_pd(pud), vrdu));
+                    _mm256_store_pd(pdu, _mm256_sub_pd(_mm256_load_pd(pdu), vrud));
+                    _mm256_store_pd(cdiag4 + u * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + u * 4), vrud));
+                    _mm256_store_pd(cdiag4 + d * 4, _mm256_add_pd(_mm256_load_pd(cdiag4 + d * 4), vrdu));
+                }
+            }
+        }
+    }
+
+    int diag_ok_bits = 15;
+    for (int l = 0; l < 4; ++l) {
+        if (!(cdiag0[l] > 0.0)) diag_ok_bits &= ~(1 << l);
+    }
+    for (int i = 0; i < m; ++i) {
+        const __m256d cd = _mm256_load_pd(cdiag4 + (size_t)i * 4);
+        _mm256_store_pd(cmat4 + (size_t)i * stride + (size_t)i * 4, cd);
+        diag_ok_bits &= _mm256_movemask_pd(_mm256_cmp_pd(cd, vzero, _CMP_GT_OQ));
+    }
+
+    /* Mode 4: Optically thin non-LTE (beta = 1, Jbar = 0, single solve) */
+    if (mode == 4) {
+        for (int il = 0; il < nlin; ++il) {
+            const int iu = line_iup[il] - 1;
+            const int id = line_idown[il] - 1;
+            const __m256d vrud = _mm256_set1_pd(line_aud[il]);
+            if (id == 0) {
+                const size_t u = (size_t)(iu - 1);
+                double * __restrict puu = cmat4 + u * stride + u * 4;
+                _mm256_store_pd(puu, _mm256_add_pd(_mm256_load_pd(puu), vrud));
+            } else if (iu == 0) {
+                const size_t d = (size_t)(id - 1);
+                _mm256_store_pd(crhs4 + d * 4, _mm256_add_pd(_mm256_load_pd(crhs4 + d * 4), vrud));
+            } else {
+                const size_t u = (size_t)(iu - 1), d = (size_t)(id - 1);
+                double * __restrict puu = cmat4 + u * stride + u * 4;
+                double * __restrict pdu = cmat4 + d * stride + u * 4;
+                _mm256_store_pd(puu, _mm256_add_pd(_mm256_load_pd(puu), vrud));
+                _mm256_store_pd(pdu, _mm256_sub_pd(_mm256_load_pd(pdu), vrud));
+            }
+        }
+        const int bad = mmat_solve4_avx2(m, cmat4, crhs4, invd4, amask);
+        if (bad) { fallback_mask |= bad; amask &= ~bad; if (amask == 0) return fallback_mask; }
+        __m256d sumz = vone;
+        int neg_bits = 0;
+        for (int j = 0; j < m; ++j) {
+            const __m256d zj = _mm256_load_pd(crhs4 + (size_t)j * 4);
+            neg_bits |= _mm256_movemask_pd(_mm256_cmp_pd(zj, vzero, _CMP_LT_OQ));
+            sumz = _mm256_add_pd(sumz, zj);
+        }
+        double sumz_a[4];
+        _mm256_storeu_pd(sumz_a, sumz);
+        for (int l = 0; l < 4; ++l) {
+            if ((amask & (1 << l)) && ((neg_bits & (1 << l)) || !(sumz_a[l] >= 1.0 && isfinite(sumz_a[l])))) {
+                fallback_mask |= (1 << l);
+                amask &= ~(1 << l);
+            }
+        }
+        if (amask == 0) return fallback_mask;
+        const __m256d x0 = _mm256_div_pd(vone, sumz);
+        const __m256d nrd = _mm256_load_pd(nrdens4);
+        double p0[4];
+        _mm256_storeu_pd(p0, _mm256_mul_pd(x0, nrd));
+        for (int l = 0; l < 4; ++l) {
+            if (amask & (1 << l)) pop4_out[(size_t)l * (size_t)ld_pop + 0] = p0[l];
+        }
+        const __m256d x0_nrd = _mm256_mul_pd(x0, nrd);
+        for (int j = 0; j < m; ++j) {
+            double pj[4];
+            _mm256_storeu_pd(pj, _mm256_mul_pd(_mm256_load_pd(crhs4 + (size_t)j * 4), x0_nrd));
+            for (int l = 0; l < 4; ++l) {
+                if (amask & (1 << l)) pop4_out[(size_t)l * (size_t)ld_pop + (size_t)(j + 1)] = pj[l];
+            }
+        }
+        return fallback_mask;
+    }
+
+    /* Mode 3: LVG iteration */
+    if (__builtin_expect((diag_ok_bits & amask) != amask, 0)) {
+        fallback_mask |= (amask & ~diag_ok_bits);
+        amask &= diag_ok_bits;
+        if (amask == 0) return fallback_mask;
+    }
+
+    double nrd_vg4[4] __attribute__((aligned(32)));
+    double nrd_ls4[4] __attribute__((aligned(32)));
+    double has_vg_mask_a[4] __attribute__((aligned(32)));
+    for (int l = 0; l < 4; ++l) {
+        if (vg4[l] > 0.0) {
+            nrd_vg4[l] = nrdens4[l] / (vg4[l] + 1.0e-90);
+            has_vg_mask_a[l] = 1.0;
+        } else {
+            nrd_vg4[l] = 0.0;
+            has_vg_mask_a[l] = 0.0;
+        }
+        if (has_len) {
+            const double a_lw = sqrt(tb4[l] * tb4[l] + 2.0 * kk_over_umass * gast4[l]);
+            nrd_ls4[l] = nrdens4[l] * ls4[l] * (cc_over_sqrtpi / a_lw);
+        } else {
+            nrd_ls4[l] = 0.0;
+        }
+    }
+    const __m256d vnrd_vg  = _mm256_load_pd(nrd_vg4);
+    const __m256d vnrd_ls  = _mm256_load_pd(nrd_ls4);
+    const __m256d m_has_vg = _mm256_cmp_pd(_mm256_load_pd(has_vg_mask_a), vzero, _CMP_GT_OQ);
+
+    const __m256d v1e90   = _mm256_set1_pd(1.0e90);
+    const __m256d v1e_30  = _mm256_set1_pd(1.0e-30);
+    const __m256d v1e_90  = _mm256_set1_pd(1.0e-90);
+    const __m256d v1e_5   = _mm256_set1_pd(1.0e-5);
+    const __m256d v700    = _mm256_set1_pd(700.0);
+    const __m256d vhalf   = _mm256_set1_pd(0.5);
+    const __m256d v1_6    = _mm256_set1_pd(1.0 / 6.0);
+    const __m256d vspd    = _mm256_set1_pd(solving_speed);
+    const __m256d v1mspd  = _mm256_set1_pd(1.0 - solving_speed);
+    const __m256d vccrit  = _mm256_set1_pd(convcrit);
+    const __m256d vsign   = _mm256_set1_pd(-0.0);
+
+    const size_t pop_bytes = (size_t)nlev * 4 * sizeof(double);
+    memset(pop4, 0, pop_bytes);
+    memset(pop_o1, 0, pop_bytes);
+    memset(pop_o2, 0, pop_bytes);
+    memset(pop_o3, 0, pop_bytes);
+
+    int ng_just_bits = 0;
+
+    for (int iter = 1; iter <= maxiter; ++iter) {
+        int maser_bits = 0;
+        memcpy(pop_o3, pop_o2, pop_bytes);
+        memcpy(pop_o2, pop_o1, pop_bytes);
+        memcpy(pop_o1, pop4,   pop_bytes);
+
+        if (iter == 1) {
+            __m256d sb = vzero;
+            for (int i = 0; i < nlev; ++i) sb = _mm256_add_pd(sb, _mm256_load_pd(boltz4 + (size_t)i * 4));
+            const __m256d inv_sb = _mm256_div_pd(vone, sb);
+            for (int i = 0; i < nlev; ++i) {
+                _mm256_store_pd(pop4 + (size_t)i * 4, _mm256_mul_pd(_mm256_load_pd(boltz4 + (size_t)i * 4), inv_sb));
+            }
+        } else {
+            memcpy(Amat4, cmat4, mat_bytes);
+            memcpy(rhs4,  crhs4, rhs_bytes);
+
+            for (int il = 0; il < nlin; ++il) {
+                const int iu = line_iup[il] - 1;
+                const int id = line_idown[il] - 1;
+                const __m256d vdum = _mm256_fmsub_pd(_mm256_load_pd(pop4 + (size_t)id * 4),
+                                                     _mm256_set1_pd(line_gratio[il]),
+                                                     _mm256_load_pd(pop4 + (size_t)iu * 4));
+                __m256d vtau = _mm256_blendv_pd(v1e90,
+                    _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(line_taucoef[il]), vnrd_vg), vdum),
+                    m_has_vg);
+                if (has_len) {
+                    const __m256d t0c = _mm256_set1_pd(line_acoef_u[il] * line_inv_nu0[il]);
+                    const __m256d t0  = _mm256_mul_pd(_mm256_mul_pd(t0c, vnrd_ls), vdum);
+                    vtau = _mm256_min_pd(vtau, t0);
+                }
+                const int m_neg = _mm256_movemask_pd(_mm256_cmp_pd(vtau, vzero, _CMP_LT_OQ));
+                if (__builtin_expect(m_neg != 0, 0)) {
+                    maser_bits |= m_neg;
+                    vtau = _mm256_max_pd(vtau, vzero);
+                }
+
+                /* Escape probability beta = (1 - exp(-tau)) / tau */
+                __m256d vbeta;
+                const int m_gt1e5 = _mm256_movemask_pd(_mm256_cmp_pd(vtau, v1e_5, _CMP_GT_OQ));
+                if (m_gt1e5 == 0) {
+                    vbeta = _mm256_fmadd_pd(_mm256_mul_pd(vtau, vtau), v1_6,
+                                            _mm256_fnmadd_pd(vhalf, vtau, vone));
+                } else {
+                    const __m256d tsafe = _mm256_max_pd(vtau, v1e_30);
+                    const __m256d t_exp = exp_neg_avx2_pd(vtau);
+                    const __m256d m700  = _mm256_cmp_pd(vtau, v700, _CMP_GT_OQ);
+                    const __m256d num   = _mm256_blendv_pd(_mm256_sub_pd(vone, t_exp), vone, m700);
+                    const __m256d b_hi  = _mm256_min_pd(_mm256_div_pd(num, tsafe), vone);
+                    if (m_gt1e5 == 15) {
+                        vbeta = b_hi;
+                    } else {
+                        const __m256d b_lo = _mm256_fmadd_pd(_mm256_mul_pd(vtau, vtau), v1_6,
+                                                             _mm256_fnmadd_pd(vhalf, vtau, vone));
+                        vbeta = _mm256_blendv_pd(b_lo, b_hi, _mm256_cmp_pd(vtau, v1e_5, _CMP_GT_OQ));
+                    }
+                }
+
+                const __m256d vJbar = _mm256_mul_pd(vbeta, _mm256_set1_pd(bg_bpl[il]));
+                const __m256d vrdu  = _mm256_mul_pd(_mm256_set1_pd(line_bdu[il]), vJbar);
+                const __m256d vrud  = _mm256_fmadd_pd(_mm256_set1_pd(line_bud[il]), vJbar,
+                                                      _mm256_mul_pd(_mm256_set1_pd(line_aud[il]), vbeta));
+
+                if (id == 0) {
+                    const size_t u = (size_t)(iu - 1);
+                    double * __restrict puu = Amat4 + u * stride + u * 4;
+                    _mm256_store_pd(rhs4 + u * 4, _mm256_add_pd(_mm256_load_pd(rhs4 + u * 4), vrdu));
+                    _mm256_store_pd(puu, _mm256_add_pd(_mm256_load_pd(puu), vrud));
+                } else if (iu == 0) {
+                    const size_t d = (size_t)(id - 1);
+                    double * __restrict pdd = Amat4 + d * stride + d * 4;
+                    _mm256_store_pd(rhs4 + d * 4, _mm256_add_pd(_mm256_load_pd(rhs4 + d * 4), vrud));
+                    _mm256_store_pd(pdd, _mm256_add_pd(_mm256_load_pd(pdd), vrdu));
+                } else {
+                    const size_t u = (size_t)(iu - 1), d = (size_t)(id - 1);
+                    double * __restrict pud = Amat4 + u * stride + d * 4;
+                    double * __restrict puu = Amat4 + u * stride + u * 4;
+                    double * __restrict pdu = Amat4 + d * stride + u * 4;
+                    double * __restrict pdd = Amat4 + d * stride + d * 4;
+                    _mm256_store_pd(pud, _mm256_sub_pd(_mm256_load_pd(pud), vrdu));
+                    _mm256_store_pd(puu, _mm256_add_pd(_mm256_load_pd(puu), vrud));
+                    _mm256_store_pd(pdu, _mm256_sub_pd(_mm256_load_pd(pdu), vrud));
+                    _mm256_store_pd(pdd, _mm256_add_pd(_mm256_load_pd(pdd), vrdu));
+                }
+            }
+
+            const int bad = mmat_solve4_avx2(m, Amat4, rhs4, invd4, amask);
+            if (__builtin_expect(bad != 0, 0)) {
+                fallback_mask |= bad;
+                amask &= ~bad;
+                if (amask == 0) break;
+            }
+
+            __m256d sumz = vone;
+            int neg_bits = 0;
+            for (int j = 0; j < m; ++j) {
+                const __m256d zj = _mm256_load_pd(rhs4 + (size_t)j * 4);
+                neg_bits |= _mm256_movemask_pd(_mm256_cmp_pd(zj, vzero, _CMP_LT_OQ));
+                sumz = _mm256_add_pd(sumz, zj);
+            }
+            double sumz_a[4];
+            _mm256_storeu_pd(sumz_a, sumz);
+            for (int l = 0; l < 4; ++l) {
+                if ((amask & (1 << l)) && ((neg_bits & (1 << l)) || !(sumz_a[l] >= 1.0 && isfinite(sumz_a[l])))) {
+                    fallback_mask |= (1 << l);
+                    amask &= ~(1 << l);
+                    sumz_a[l] = 1.0;
+                }
+            }
+            if (amask == 0) break;
+            const __m256d x0 = _mm256_div_pd(vone, _mm256_loadu_pd(sumz_a));
+            _mm256_store_pd(pop4, x0);
+            for (int j = 0; j < m; ++j) {
+                _mm256_store_pd(pop4 + (size_t)(j + 1) * 4,
+                                _mm256_mul_pd(_mm256_load_pd(rhs4 + (size_t)j * 4), x0));
+            }
+        }
+
+        /* Clamp line levels < 1e-30 */
+        for (int il = 0; il < nlin; ++il) {
+            const size_t iu = (size_t)(line_iup[il] - 1) * 4;
+            const size_t id = (size_t)(line_idown[il] - 1) * 4;
+            _mm256_store_pd(pop4 + iu, _mm256_max_pd(_mm256_load_pd(pop4 + iu), v1e_30));
+            _mm256_store_pd(pop4 + id, _mm256_max_pd(_mm256_load_pd(pop4 + id), v1e_30));
+        }
+
+        /* Flip-flop detection & damping */
+        int doslow_bits = 0;
+        const int chk_ff = amask & ~ng_just_bits;
+        if (chk_ff != 0) {
+            for (int i = 0; i < nlev; ++i) {
+                const size_t oi = (size_t)i * 4;
+                const __m256d d0 = _mm256_sub_pd(_mm256_load_pd(pop4 + oi),   _mm256_load_pd(pop_o1 + oi));
+                const __m256d d1 = _mm256_sub_pd(_mm256_load_pd(pop_o1 + oi), _mm256_load_pd(pop_o2 + oi));
+                doslow_bits |= _mm256_movemask_pd(_mm256_cmp_pd(_mm256_mul_pd(d0, d1), vzero, _CMP_LT_OQ));
+            }
+            doslow_bits &= chk_ff;
+        }
+        ng_just_bits = 0;
+        if (doslow_bits != 0) {
+            const __m256d m_slow = mask4_from_bits(doslow_bits);
+            for (int i = 0; i < nlev; ++i) {
+                const size_t oi = (size_t)i * 4;
+                const __m256d p  = _mm256_load_pd(pop4 + oi);
+                const __m256d p1 = _mm256_load_pd(pop_o1 + oi);
+                const __m256d pd = _mm256_fmadd_pd(vspd, p, _mm256_mul_pd(v1mspd, p1));
+                _mm256_store_pd(pop4 + oi, _mm256_blendv_pd(p, pd, m_slow));
+            }
+        }
+
+        /* Convergence check (iter > 1) */
+        int conv_bits = 0;
+        if (iter > 1) {
+            int not_conv_bits = 0;
+            for (int i = 0; i < nlev; ++i) {
+                const size_t oi = (size_t)i * 4;
+                const __m256d p   = _mm256_load_pd(pop4 + oi);
+                const __m256d p1  = _mm256_load_pd(pop_o1 + oi);
+                const __m256d diff = _mm256_andnot_pd(vsign, _mm256_sub_pd(p, p1));
+                const __m256d lim  = _mm256_mul_pd(vccrit, _mm256_add_pd(p1, v1e_90));
+                not_conv_bits |= _mm256_movemask_pd(_mm256_cmp_pd(diff, lim, _CMP_GT_OQ));
+                if ((not_conv_bits & amask) == amask) break;
+            }
+            conv_bits = amask & ~not_conv_bits;
+            if (conv_bits != 0) {
+                for (int l = 0; l < 4; ++l) {
+                    if (conv_bits & (1 << l)) {
+                        const double nrd = nrdens4[l];
+                        double * __restrict dst = pop4_out + (size_t)l * (size_t)ld_pop;
+                        for (int i = 0; i < nlev; ++i) dst[i] = nrd * pop4[(size_t)i * 4 + (size_t)l];
+                        niter4_out[l] = iter;
+                        maser4_out[l] = (maser_bits & (1 << l)) ? 1 : 0;
+                        amask &= ~(1 << l);
+                    }
+                }
+                if (amask == 0) break;
+            }
+        }
+
+        /* 3-point Ng acceleration for slowly-converging lanes (iter >= 12, every 4 iters) */
+        if (iter >= 12 && ((iter - 8) & 3) == 0) {
+            const int ng_cand = amask & ~doslow_bits & ~maser_bits;
+            if (ng_cand != 0) {
+                for (int l = 0; l < 4; ++l) {
+                    if (!(ng_cand & (1 << l))) continue;
+                    double a11 = 0.0, a12 = 0.0, a22 = 0.0, b1 = 0.0, b2 = 0.0;
+                    for (int i = 0; i < nlev; ++i) {
+                        const size_t idx = (size_t)i * 4 + (size_t)l;
+                        const double p0 = pop4[idx], p1 = pop_o1[idx], p2 = pop_o2[idx], p3 = pop_o3[idx];
+                        const double d0 = p0 - p1, d1 = p1 - p2, d2 = p2 - p3;
+                        const double D1 = d0 - d1, D2 = d0 - d2;
+                        double w = 1.0 / (p0 + 1.0e-30);
+                        w *= w;
+                        a11 += w * D1 * D1;
+                        a12 += w * D1 * D2;
+                        a22 += w * D2 * D2;
+                        b1  += w * D1 * d0;
+                        b2  += w * D2 * d0;
+                    }
+                    const double det = a11 * a22 - a12 * a12;
+                    if (a11 > 0.0 && a22 > 0.0 && det > 1.0e-28 * a11 * a22) {
+                        const double na = (a22 * b1 - a12 * b2) / det;
+                        const double nb = (a11 * b2 - a12 * b1) / det;
+                        if (fabs(na) + fabs(nb) < 20.0) {
+                            const double nc = 1.0 - na - nb;
+                            double xng[64], nsum = 0.0;
+                            int nok = 1;
+                            for (int i = 0; i < nlev; ++i) {
+                                const size_t idx = (size_t)i * 4 + (size_t)l;
+                                const double xv = nc * pop4[idx] + na * pop_o1[idx] + nb * pop_o2[idx];
+                                if (xv <= 1.0e-30) { nok = 0; break; }
+                                xng[i] = xv;
+                                nsum += xv;
+                            }
+                            if (nok && fabs(nsum - 1.0) < 1.0e-2) {
+                                const double invs = 1.0 / nsum;
+                                for (int i = 0; i < nlev; ++i) pop4[(size_t)i * 4 + (size_t)l] = xng[i] * invs;
+                                ng_just_bits |= (1 << l);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fallback_mask |= amask;
+    return fallback_mask;
+#else
+    (void)mode; (void)nlev; (void)nlin; (void)npartner; (void)ntransmax; (void)ntempmax;
+    (void)ld_pop; (void)has_len; (void)maxiter; (void)convcrit; (void)solving_speed;
+    (void)kk_over_umass; (void)cc_over_sqrtpi; (void)gdeg; (void)edivk;
+    (void)line_iup; (void)line_idown; (void)line_bdu; (void)line_bud; (void)line_aud;
+    (void)line_gratio; (void)line_taucoef; (void)line_acoef_u; (void)line_inv_nu0;
+    (void)bg_bpl; (void)col_ntemp; (void)col_ntrans; (void)col_temps;
+    (void)col_iup; (void)col_idown; (void)col_rates_t;
+    (void)gast4_in; (void)nrdens4_in; (void)velgrad4_in; (void)lscale4_in; (void)turb4_in;
+    (void)cnd4_in; (void)niter4_out; (void)maser4_out; (void)pop4_out;
+    return active_mask & 15;
+#endif
+}
