@@ -1,4 +1,5 @@
 program radmc3d
+  use iso_c_binding, only: c_int
   use amr_module
   use rtglobal_module
   use dust_module
@@ -23,7 +24,14 @@ program radmc3d
   integer :: maxtasks,itask,nv
   character*160 :: subboxfilename,samplefilename,species
   character*160 :: vtkfilename,vtktitle
-  integer :: npt,imx,imy,iinu,nvm,bc_idir,bc_ilr
+  integer :: npt,imx,imy,iinu,nvm,bc_idir,bc_ilr,n_pin_thr
+  !$ integer :: cli_setthreads
+  interface
+     subroutine radmc_pin_pcores_if_auto(nthreads) bind(C, name="radmc_pin_pcores_if_auto")
+        import :: c_int
+        integer(c_int), value :: nthreads
+     end subroutine radmc_pin_pcores_if_auto
+  end interface
   double precision, pointer :: xpt(:),ypt(:),zpt(:)
   ! Attila Juhasz  - vtkFieldName is the name of the scalar / vector field in
   ! the VTK file
@@ -182,7 +190,7 @@ program radmc3d
   radmc_as_child            = .false.
   !
   !!$ Defaults for the parallel version of RADMC-3D
-  !$ setthreads=1
+  !$ setthreads=-1
   !
   ! Defaults for the parameters for the Monte Carlo
   !
@@ -305,6 +313,8 @@ program radmc3d
   ! 
   call interpet_command_line_options(gotit,.false.,quit)
   if(.not.gotit) goto 700
+  !$ cli_setthreads = setthreads
+  !$ setthreads = 1
   !
   ! If radmc3d is meant to run as a child process of a parent process,
   ! and the communication to/from the parent goes via the STDIO, then
@@ -369,6 +379,7 @@ program radmc3d
   ! Otherwise make an emergency stop.
   !
   call read_radmcinp_file()
+  !$ if(cli_setthreads.ne.-1) setthreads = cli_setthreads
   !
   ! Check that SED and lines are not on simultaneously
   !
@@ -381,21 +392,22 @@ program radmc3d
   ! know which value it should have: the setthreads variable.
   ! Bugfix by Jon Ramsey 22.03.2016
   !
-  !$ call OMP_set_num_threads(setthreads)
   !$ nprocs=OMP_get_num_procs()
-  !$ write(*,*) 'Number of processors: ',nprocs
-  !$ write(*,*) 'Number of threads in use: ',setthreads
-  !
+  !$ if(setthreads.le.0) then
+  !$		write(stdo,*) 'ERROR: Minimum number of threads must be 1.'
+  !$		STOP 3189
+  !$ endif
   !$ if(setthreads.gt.nprocs) then
-  !$		write(*,*) 'Number of threads exceeds the number of processors which are available.'
-  !$		write(*,*) 'Please reduce the value of the "setthreads" argument.'
+  !$		write(stdo,*) 'Number of threads exceeds the number of processors which are available.'
+  !$		write(stdo,*) 'Please reduce the value of the "setthreads" argument.'
   !$		STOP 3189
   !$ endif
-  !
-  !$ if(setthreads.eq.0) then
-  !$		write(*,*) 'ERROR: Minimum number of threads must be 1.'
-  !$		STOP 3189
-  !$ endif
+  !$ call OMP_set_num_threads(setthreads)
+  !$ write(stdo,*) 'Number of processors: ',nprocs
+  !$ write(stdo,*) 'Number of threads in use: ',setthreads
+  n_pin_thr = 1
+  !$ n_pin_thr = setthreads
+  call radmc_pin_pcores_if_auto(int(n_pin_thr, c_int))
   !
   ! Do some checks
   !
@@ -641,7 +653,12 @@ program radmc3d
      !       on, even though it might be a bit slower. But we use the motto:
      !       safety first!
      !
-     call amrray_initialize(.true.)
+     if((debug_check_all.ne.0).or.(mc_safetymode.ne.0)) then
+        selfcheck = .true.
+     else
+        selfcheck = .false.
+     endif
+     call amrray_initialize(selfcheck)
      !
      ! If mirror symmetry is used, then make this known to the rest of the
      ! code
@@ -1313,23 +1330,7 @@ program radmc3d
         !
         if(allocated(camera_tausurface_x)) then
            write(stdo,*) 'Writing 3-D tau surface to file...'
-           open(unit=1,file='tausurface_3d.out')
-           write(1,*) 1  ! Format number
-           write(1,*) camera_image_nx,camera_image_ny
-           write(1,*) camera_nrfreq
-           write(1,'(E21.14)') (1d4*cc/camera_frequencies(iinu),iinu=1,camera_nrfreq)
-           write(1,*) ' '
-           do iinu=1,camera_nrfreq
-              do imy=1,camera_image_ny
-                 do imx=1,camera_image_nx
-                    write(1,'(3(E13.6,1X))')                &
-                         camera_tausurface_x(imx,imy,iinu), &
-                         camera_tausurface_y(imx,imy,iinu), &
-                         camera_tausurface_z(imx,imy,iinu)
-                 enddo
-              enddo
-           enddo
-           close(1)
+           call camera_write_tausurface_3d()
         endif
      endif
      !
