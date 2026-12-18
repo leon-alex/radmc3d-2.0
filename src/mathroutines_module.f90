@@ -1,9 +1,29 @@
 module mathroutines_module
 use constants_module
+use, intrinsic :: iso_c_binding
 
 double precision, allocatable :: exp_x(:),exp_y(:)
 double precision :: exp_fact
 integer :: exp_nx
+
+interface
+   integer(c_int) function radmc_ludcmp_avx2(a,n,np,indx,d,vv) bind(C, name="radmc_ludcmp_avx2")
+     import :: c_int, c_double
+     real(c_double), intent(inout) :: a(*)
+     integer(c_int), intent(in) :: n, np
+     integer(c_int), intent(out) :: indx(*)
+     real(c_double), intent(out) :: d
+     real(c_double), intent(out) :: vv(*)
+   end function radmc_ludcmp_avx2
+
+   subroutine radmc_lubksb_avx2(a,n,np,indx,b) bind(C, name="radmc_lubksb_avx2")
+     import :: c_int, c_double
+     real(c_double), intent(in) :: a(*)
+     integer(c_int), intent(in) :: n, np
+     integer(c_int), intent(in) :: indx(*)
+     real(c_double), intent(inout) :: b(*)
+   end subroutine radmc_lubksb_avx2
+end interface
 
 contains
 
@@ -332,98 +352,36 @@ END SUBROUTINE hunt
 ! C  (C) Copr. 1986-92 Numerical Recipes Software =v1.9"217..
 
 SUBROUTINE lubksb(a,n,np,indx,b)
-  INTEGER n,np,indx(n)
-  double precision a(np,np),b(n)
-  INTEGER i,ii,j,ll
-  double precision sum
-  ii=0
-  do i=1,n
-     ll=indx(i)
-     sum=b(ll)
-     b(ll)=b(i)
-     if (ii.ne.0)then
-        do j=ii,i-1
-           sum=sum-a(i,j)*b(j)
-        enddo
-     else if (sum.ne.0.) then
-        ii=i
-     endif
-     b(i)=sum
-  enddo
-  do i=n,1,-1
-     sum=b(i)
-     do j=i+1,n
-        sum=sum-a(i,j)*b(j)
-     enddo
-     b(i)=sum/a(i,i)
-  enddo
+  implicit none
+  INTEGER, intent(in) :: n,np,indx(n)
+  double precision, intent(in) :: a(np,n)
+  double precision, intent(inout) :: b(n)
+  call radmc_lubksb_avx2(a,n,np,indx,b)
   return
 END SUBROUTINE lubksb
-! (C) Copr. 1986-92 Numerical Recipes Software =v1.9"217..
 
 SUBROUTINE ludcmp(a,n,np,indx,d,success)
-  INTEGER n,np,indx(n),NMAX
-  double precision d,a(np,np),TINY
-  PARAMETER (NMAX=500,TINY=1.0e-20)
-  INTEGER i,imax,j,k
-  double precision aamax,dum,sum,vv(NMAX)
-  logical,optional :: success
-  if(present(success)) success = .true.
-  d=1.
-  do i=1,n
-     aamax=0.
-     do j=1,n
-        if (abs(a(i,j)).gt.aamax) aamax=abs(a(i,j))
-     enddo
-     if (aamax.eq.0.) then
-        if(present(success)) then
-           success=.false.
-           return
-        else
-           stop 'singular matrix in ludcmp'
-        endif
-     endif
-     vv(i)=1./aamax
-  enddo
-  do j=1,n
-     do i=1,j-1
-        sum=a(i,j)
-        do k=1,i-1
-           sum=sum-a(i,k)*a(k,j)
-        enddo
-        a(i,j)=sum
-     enddo
-     aamax=0.
-     do i=j,n
-        sum=a(i,j)
-        do k=1,j-1
-           sum=sum-a(i,k)*a(k,j)
-        enddo
-        a(i,j)=sum
-        dum=vv(i)*abs(sum)
-        if (dum.ge.aamax) then
-           imax=i
-           aamax=dum
-        endif
-     enddo
-     if (j.ne.imax)then
-        do k=1,n
-           dum=a(imax,k)
-           a(imax,k)=a(j,k)
-           a(j,k)=dum
-        enddo
-        d=-d
-        vv(imax)=vv(j)
-     endif
-     indx(j)=imax
-     if(a(j,j).eq.0.)a(j,j)=TINY
-     if(j.ne.n)then
-        dum=1./a(j,j)
-        do i=j+1,n
-           a(i,j)=a(i,j)*dum
-        enddo
-     endif
-  enddo
+  implicit none
+  INTEGER, intent(in) :: n,np
+  INTEGER, intent(out) :: indx(n)
+  double precision, intent(inout) :: a(np,n)
+  double precision, intent(out) :: d
+  logical, optional, intent(out) :: success
+  double precision :: vv_stk(256)
+  double precision, allocatable :: vv_dyn(:)
+  integer(c_int) :: iok
+  if(n.le.256) then
+     iok = radmc_ludcmp_avx2(a,n,np,indx,d,vv_stk)
+  else
+     allocate(vv_dyn(n))
+     iok = radmc_ludcmp_avx2(a,n,np,indx,d,vv_dyn)
+     deallocate(vv_dyn)
+  endif
+  if(present(success)) then
+     success = (iok.ne.0)
+  elseif(iok.eq.0) then
+     stop 'singular matrix in ludcmp'
+  endif
   return
 END SUBROUTINE ludcmp
 !  (C) Copr. 1986-92 Numerical Recipes Software =v1.9"217..

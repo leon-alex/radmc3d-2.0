@@ -54,6 +54,7 @@ SRCGASCONT     = $(SRC)/gascontinuum_module.f90
 SRCNAMELIST    = $(SRC)/namelist_module.f90
 SRCSOURCES     = $(SRC)/sources_module.f90
 SRCUSERDEF     = ./userdef_module.f90
+SRCAVX2        = $(SRC)/avx2_kernels.c
 
 
 OBJ            = main.o rtglobal_module.o montecarlo_module.o dust_module.o \
@@ -61,7 +62,7 @@ OBJ            = main.o rtglobal_module.o montecarlo_module.o dust_module.o \
                  stars_module.o amr_module.o amrray_module.o                \
 	         constants_module.o camera_module.o lines_module.o          \
 	         namelist_module.o userdef_module.o gascontinuum_module.o   \
-	         polarization_module.o sources_module.o
+	         polarization_module.o sources_module.o avx2_kernels.o
 GMODULES       = rtglobal_module.o mathroutines_module.o amr_module.o       \
 	         namelist_module.o constants_module.o
 HMODULES       = $(GMODULES) polarization_module.o
@@ -137,6 +138,9 @@ namelist_module.o:  $(SRCNAMELIST) Makefile
 
 userdef_module.o:   $(SRCUSERDEF) $(UMODULES) Makefile
 	            $(FF) -c $(FFLAGS)  $(SRCUSERDEF) -o $@
+
+avx2_kernels.o:     $(SRCAVX2) Makefile
+	            $(CC) -c $(CFLAGS)  $(SRCAVX2) -o $@
 
 
 install:	    radmc3d
