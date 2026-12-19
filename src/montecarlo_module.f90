@@ -539,7 +539,7 @@ subroutine montecarlo_init(params,ierr,mcaction,resetseed)
   logical, optional :: resetseed
   !
   integer :: ispec,inu,iinu,itempl,istar,imu,iz
-  double precision :: temp,eps,dum,kapscat,g,orth,para
+  double precision :: temp,eps,dum,kapscat,g,orth,para,box_max(3)
   double precision :: dumarr6(1:6)
   logical :: iwarned,fex
   !
@@ -685,6 +685,17 @@ subroutine montecarlo_init(params,ierr,mcaction,resetseed)
   if(freq_nr.lt.1) then
      write(stdo,*) 'INTERNAL ERROR IN MONTECARLO: Nr of frequencies has wrong value.'
      stop
+  endif
+  ! Finite-star packets start in vacuum. Check the distance to the Cartesian
+  ! box once, including stars whose centers lie outside but whose surfaces overlap.
+  if(star_sphere.and.(igrid_coord.lt.100)) then
+     box_max = [amr_grid_xi(amr_grid_nx+1,1),amr_grid_xi(amr_grid_ny+1,2),amr_grid_xi(amr_grid_nz+1,3)]
+     do istar=1,nstars
+        if(sum(max(0.d0,amr_grid_xi(1,:)-star_pos(:,istar),star_pos(:,istar)-box_max)**2).lt.star_r(istar)**2) then
+           write(stdo,*) 'ERROR: Finite star ',istar,' overlaps the Cartesian grid. Use istar_sphere = 0 for Monte Carlo.'
+           stop 1091
+        endif
+     enddo
   endif
   if(star_sphere.and.mc_weighted_photons) then
      iwarned = .false.
@@ -2347,12 +2358,12 @@ subroutine montecarlo_compute_freqdep_luminosities(params,freq)
                  bprev = 0.d0
               else
                  xbp = hnu_k / tcurr
-                 if(xbp.gt.700.d0) then
+                 if(xbp.gt.709.78271d0) then
                     bprev = 0.d0
                  elseif(xbp.lt.1.d-5) then
                     bprev = bpref / (xbp * (1.d0 + 0.5d0*xbp))
                  else
-                    bprev = bpref / (exp(xbp) - 1.d0)
+                    bprev = bpref / (exp(xbp) - 1.d0) + 1.d-290
                  endif
               endif
            endif
@@ -3676,9 +3687,12 @@ subroutine do_monte_carlo_scattering(params,ierror,resetseed,scatsrc,meanint)
            endif
         endif
         nrd_pu = max(1, mcscat_nrdirs)
-        mcscat_tbuf_2d_soa = dust_2daniso .and. (scattering_mode.eq.5) .and. (mcscat_nrdirs.ge.2) .and. &
-             (.not.zmatrix_has_z34(inu)) .and. (alignment_mode.le.0) .and. (dust_nr_species.le.2) .and. &
-             pol_mu_lut_ready .and. (scat_munr.eq.pol_mu_lut_nmu) .and. (scat_munr.le.256)
+        mcscat_tbuf_2d_soa = .false.
+        if(dust_2daniso.and.(scattering_mode.eq.5)) then
+           mcscat_tbuf_2d_soa = (mcscat_nrdirs.ge.2) .and. (.not.zmatrix_has_z34(inu)) .and. &
+                (alignment_mode.le.0) .and. (dust_nr_species.le.2) .and. pol_mu_lut_ready .and. &
+                (scat_munr.eq.pol_mu_lut_nmu) .and. (scat_munr.le.256)
+        endif
         if(mcscat_tbuf_2d_soa) then
            mcscat_tbuf_nstokes    = 3
            mcscat_tbuf_soa_stride = ((mcscat_nrdirs + 3) / 4) * 4
@@ -8056,7 +8070,7 @@ subroutine walk_cells_thermal(params,taupath,iqactive,arrived, &
   ! (<=2 dust species, no quantum heating, no per-cell debug stats, thread-private buffer)
   !
   if((igrid_type.lt.100).and.(igrid_coord.lt.200).and. &
-     (params%debug_write_stats.eq.0).and.(iqactive.le.0).and. &
+     (params%debug_write_stats.eq.0).and.(iqactive.eq.0).and. &
      mc_use_cumen_tbuf.and.(dust_nr_species.le.2)) then
      block
         double precision :: rx,ry,rz,rdx,rdy,rdz,ener_l,invdx,invdy,invdz,dxy2_s,dz2_s
