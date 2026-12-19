@@ -3017,6 +3017,8 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
      !$   call ggetarg(iarg,buffer,fromstdi)
      !$   iarg = iarg+1
      !$   read(buffer,*) setthreads
+     !$   ! Reserve -1 for an absent option. The thread count check rejects zero.
+     !$   setthreads = max(0,setthreads)
      !$   gotit = .true.
      elseif(buffer(1:11).eq.'nphot_therm') then
         !
