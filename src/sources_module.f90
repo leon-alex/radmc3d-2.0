@@ -2452,6 +2452,12 @@ subroutine sources_eval_vertex_weights(x_in,y_in,z_in,is_spher,nverts,ivts,ws)
      endif
   endif
   !
+  ! Unwrap the periodic azimuth relative to the cell being interpolated.
+  if(is_spher.and.amr_cyclic_xyz(3).and.(amr_zdim.eq.1).and.(icross.le.4)) then
+     z0 = amr_finegrid_xc(izz,3,lev)
+     if(z-z0.gt.pi) z = z - twopi
+     if(z-z0.lt.-pi) z = z + twopi
+  endif
   select case(icross)
   case(0)
      if(amr_xdim.eq.1) then

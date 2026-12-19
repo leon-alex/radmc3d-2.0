@@ -4341,6 +4341,14 @@ x      = x + cross_ds * dx
 y      = y + cross_ds * dy
 z      = z + cross_ds * dz
 !
+! All azimuth planes meet on the axis. Keep the remaining plane
+! crossings at zero distance even under fused multiply-add rounding.
+if(icross.ge.5) then
+   if(x*x+y*y.lt.tiny*tiny*r02) then
+      x = 0.d0
+      y = 0.d0
+   endif
+endif
 if(topquadrant) then
    if(z.lt.0.d0) z = 0.d0
 else

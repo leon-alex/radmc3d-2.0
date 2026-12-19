@@ -7047,6 +7047,10 @@ int radmc_cam_trace4_spher3d_avx2(
                 nz_a[k] = 0.0; pos_changed = 1;
                 if (mirror_eq) { rdz[k] = fabs(rdz[k]); dz_changed = 1; }
             }
+            /* All phi faces meet on the axis. Keep the remaining crossings at zero distance. */
+            if (c >= 5 && nx_a[k]*nx_a[k] + ny_a[k]*ny_a[k] < 1.e-28*nz_a[k]*nz_a[k]) {
+                nx_a[k] = ny_a[k] = 0.0; pos_changed = 1;
+            }
             if (c == 1) {
                 if (ix_a[k] > 1) { ix_a[k] -= 1; ic_a[k] -= 1; }
                 else {
