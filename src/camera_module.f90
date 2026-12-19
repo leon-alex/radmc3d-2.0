@@ -4972,6 +4972,8 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
      ! continue to refine
      !
      if((camera_incl_stars.eq.1).and.(istar.ne.0)) then
+        ! Stellar subdivision preserves the remaining grid refinement budget.
+        idum = nrrefine
         if(istar.gt.0) then
            !
            ! There is precisely 1 star that contributes to this pixel
@@ -5139,7 +5141,6 @@ recursive subroutine camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,  &
                  ! If there is one star, then redo this pixel with istar=istar1
                  !
                  allocate(intensdum(1:nrfreq,1:4))
-                 idum = nrrefine
                  call camera_compute_one_pixel(nrfreq,inu0,inu1,px,py,pdx,pdy,idum,intensdum,istar1, &
                                                npixtot_io,npixfine_io)
                  intensity(inu0:inu1,1:4) = intensdum(inu0:inu1,1:4)
