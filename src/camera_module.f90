@@ -574,7 +574,7 @@ module camera_module
      double precision, allocatable :: val(:,:,:)
      logical, allocatable :: split(:)
   end type cam_ref_level_t
-  private :: camera_rt2_weights
+  private :: camera_rt2_weights, camera_unfold_tau_z
   !
 contains
 
@@ -1039,6 +1039,16 @@ pure subroutine camera_rt2_weights(dtau,ax,bx,xp)
   endif
 end subroutine camera_rt2_weights
 
+! Mirrored rays are traced at |z|. A reflected segment has the opposite
+! vertical direction to the original ray. Horizontal rays keep their side.
+pure subroutine camera_unfold_tau_z(zhit,z0,dz0,dz_segment)
+  implicit none
+  double precision, intent(inout) :: zhit
+  double precision, intent(in) :: z0,dz0,dz_segment
+  if(.not.amrray_mirror_equator) return
+  if((dz_segment.ne.dz0).or.((dz0.eq.0.d0).and.(z0.lt.0.d0))) zhit = -zhit
+end subroutine camera_unfold_tau_z
+
 
 !-------------------------------------------------------------------------
 !   4-RAY AVX2 CACHED SINGLE-WAVELENGTH PIXEL-PACKET RAY-TRACER
@@ -1056,6 +1066,7 @@ subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_
   double precision, intent(out)   :: val4_st(4,4), cdx4(4), xstop4(4), ystop4(4), zstop4(4), dstop4(4)
   !
   real(c_double) :: rx4(4), ry4(4), rz4(4), rdx4(4), rdy4(4), rdz4(4)
+  real(c_double) :: zstart4(4), dzstart4(4)
   real(c_double) :: dxy2_4(4), dz2_4(4), invdx4(4), invdy4(4), invdz4(4)
   real(c_double) :: dsend4(4), v1_4(4), anu_p4(4), snu_p4(4), jnu_p4(4), dummy_d(1)
   integer(c_int) :: ix4(4), iy4(4), iz4(4), icell4(4), deep_lvl(4), status_out(4)
@@ -1111,6 +1122,8 @@ subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_
      if(iand(lane_mask_in, bit_k).eq.0) cycle
      call camera_set_ray(px4(k), py4(k), rx4(k), ry4(k), rz4(k), &
                          rdx4(k), rdy4(k), rdz4(k), dsend4(k))
+     zstart4(k) = rz4(k)
+     dzstart4(k) = rdz4(k)
      if(amrray_mirror_equator) then
         if(rz4(k).eq.0.d0) then
            rdz4(k) = abs(rdz4(k))
@@ -1649,6 +1662,8 @@ subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_
      do k=1,4
         if(iand(lane_mask_in, ishft(1, k-1)).eq.0) cycle
         if(xstop4(k).gt.-1.d90) then
+           ! The four-ray walker stops a hit lane before reflecting at its exit face.
+           call camera_unfold_tau_z(zstop4(k),zstart4(k),dzstart4(k),rdz4(k))
            if(.not.camera_localobserver) then
               xbk = xstop4(k) - camera_pointing_position(1)
               ybk = ystop4(k) - camera_pointing_position(2)
@@ -2204,7 +2219,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   double precision :: invdx_r,invdy_r,invdz_r,dxy2_r,dz2_r
   double precision :: amax_m(1:2),half_ds,dtau_max_seg,dtau_blk,dtau_min_blk,xp_blk,xp_min_blk
   double precision :: ap_s,ac_s,sp_s,sc_s,tmax_s,qdr_s,jp_s,jc_s
-  double precision :: dummy,dummy2,epstau,thresh_val,dx_base
+  double precision :: dummy,dummy2,epstau,thresh_val,dx_base,dz_segment
   double precision :: dumm,dumr,dumt,dump,dumx,dumy,dumz,thscale
   double precision :: src(1:nrfreq,1:4),alp(1:nrfreq)
   type(amr_branch), pointer :: a,b
@@ -2709,6 +2724,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
      ray_prev_x     = ray_cart_x
      ray_prev_y     = ray_cart_y
      ray_prev_z     = ray_cart_z
+     dz_segment     = ray_cart_dirz  ! The step may reflect at the equator.
      !
      ! Find new position
      !
@@ -3859,6 +3875,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                    camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
                                    camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
                                    camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
+                                   call camera_unfold_tau_z(camera_zstop(inu),z,dz,dz_segment)
                                    !
                                    ! Now perform the usual rotation into the image plane, so that
                                    ! the "image" is now this distace to the tau=1 plane.
@@ -4082,6 +4099,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                       camera_xstop(inu) = rx0 + epstau * (rx1 - rx0)
                                       camera_ystop(inu) = ry0 + epstau * (ry1 - ry0)
                                       camera_zstop(inu) = rz0 + epstau * (rz1 - rz0)
+                                      call camera_unfold_tau_z(camera_zstop(inu),z,dz,dz_segment)
                                       !
                                       ! Now perform the usual rotation into the image plane, so that
                                       ! the "image" is now this distace to the tau=1 plane.
@@ -4246,6 +4264,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                 camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
                                 camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
                                 camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
+                                call camera_unfold_tau_z(camera_zstop(inu),z,dz,dz_segment)
                                 !
                                 ! Now perform the usual rotation into the image plane, so that
                                 ! the "image" is now this distace to the tau=1 plane.
@@ -4465,6 +4484,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
                              camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
                              camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
+                             call camera_unfold_tau_z(camera_zstop(inu),z,dz,dz_segment)
                              if(.not.camera_localobserver) then
                                 xbk = camera_xstop(inu) - camera_pointing_position(1)
                                 ybk = camera_ystop(inu) - camera_pointing_position(2)
@@ -4660,6 +4680,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              camera_xstop(inu) = ray_prev_x + epstau * (ray_cart_x - ray_prev_x)
                              camera_ystop(inu) = ray_prev_y + epstau * (ray_cart_y - ray_prev_y)
                              camera_zstop(inu) = ray_prev_z + epstau * (ray_cart_z - ray_prev_z)
+                             call camera_unfold_tau_z(camera_zstop(inu),z,dz,dz_segment)
                              if(.not.camera_localobserver) then
                                 xbk = camera_xstop(inu) - camera_pointing_position(1)
                                 ybk = camera_ystop(inu) - camera_pointing_position(2)
@@ -6080,10 +6101,10 @@ subroutine camera_make_rect_image(img,tausurf)
         allocate(mc_frequencies(1:1),STAT=ierr)
      endif
      !
-     ! Batched multi-wavelength 2nd-order / Doppler-catching fast path
+     ! Tau surfaces need single-frequency vertices for the two optical-depth passes.
      !
      if(camera_secondorder .and. (camera_nrfreq.gt.1) .and. (.not.camera_localobserver) .and. &
-        (.not.domc) .and. (camera_tracemode.eq.1) .and. &
+        (.not.domc) .and. (.not.dotausurf) .and. (camera_tracemode.eq.1) .and. &
         ((scattering_mode.eq.0).or.camera_scatsrc_allfreq)) then
         block
            integer :: nf_blk, nst_b, i0_blk, inu_f
