@@ -7192,7 +7192,8 @@ function voigt_humlicek(x,y)
   if(s.ge.15.d0) then
      ireg = 1
   elseif(s.ge.5.5d0) then
-     ireg = 2
+     ! Near |x|=5.5 the Gaussian term in region 4 still matters for narrow lines.
+     ireg = merge(4,2,y.lt.1.d-6)
   elseif((y.gt.0.75d0).or.(y.ge.(0.195d0*ax - 0.176d0))) then
      ireg = 3
   else
