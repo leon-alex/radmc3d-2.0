@@ -10717,7 +10717,7 @@ subroutine camera_make_circ_spectrum()
            write(stdo,*) 'INTERNAL ERROR in spectrum: aperture index out of range...'
            stop 6398
         endif
-        eps = (log(camera_frequencies(1))-log(camera_aperture_freq(apinu))) / &
+        eps = (log(camera_frequencies(inu))-log(camera_aperture_freq(apinu))) / &
               (log(camera_aperture_freq(apinu+1))-log(camera_aperture_freq(apinu)))
         if((eps.lt.0.d0).or.(eps.gt.1.d0)) stop 6399
         r_colarea = exp((1.d0-eps) * log(camera_aperture_radius_collectarea(apinu)) + &
@@ -10727,8 +10727,8 @@ subroutine camera_make_circ_spectrum()
         ! distance specified by the observer
         !
         r_colarea = r_colarea * AU * camera_observer_distance_pc
-        call hunt(cim_ri,cim_nr,r_colarea,irout)
-        if(irout.lt.1) irout=0
+        ! Ring zero is the star. The remaining rings start at cim_ri(1).
+        call hunt(cim_ri(1:),cim_nr+1,r_colarea,irout)
         if(irout.gt.cim_nr) irout=cim_nr
      else
         !
@@ -10740,9 +10740,15 @@ subroutine camera_make_circ_spectrum()
      ! Now calculate the flux
      !
      flux(1:4) = 0.d0
+     factor = 1.d0
      do ir=0,irout
+        if(camera_use_aperture_info.and.ir.eq.irout) then
+           ! Only the fraction of the last annulus inside the aperture contributes.
+           if(r_colarea.lt.cim_ri(ir+1)) factor = (r_colarea**2-cim_ri(ir)**2) / &
+                                                   (cim_ri(ir+1)**2-cim_ri(ir)**2)
+        endif
         do iphi=1,cim_np
-           flux(1:4) = flux(1:4) + cim_surfarea(ir,iphi)*camera_circ_image_iquv(ir,iphi,inu,1:4)
+           flux(1:4) = flux(1:4) + factor*cim_surfarea(ir,iphi)*camera_circ_image_iquv(ir,iphi,inu,1:4)
         enddo
      enddo
      flux(:) = flux(:) / ( parsec**2 )
