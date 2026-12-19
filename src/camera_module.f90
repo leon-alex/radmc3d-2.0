@@ -625,6 +625,10 @@ subroutine camera_init()
   ! If you wish to use the doppler-catching of lines, then we must be in second-order mode.
   !
   if(camera_catch_doppler_line) then
+     if(.not.rt_incl_lines) then
+        write(stdo,*) 'ERROR: Doppler catching requires line transfer. Enable lines or omit doppcatch.'
+        stop 1
+     endif
      camera_secondorder = .true.
   endif
   !
@@ -3241,20 +3245,18 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                  endif
               endif
               !
-              if(ray_index.eq.0) then
-                 if(camera_catch_doppler_line) then
-                    ln_anu_m(1:nf_c,ic_m) = ln_anu_m(1:nf_c,ip_m)
-                    ln_jnu_m(1:nf_c,ic_m) = ln_jnu_m(1:nf_c,ip_m)
-                 endif
-              else
+              ! A vacuum-to-grid crossing supplies the first endpoint of the
+              ! next segment, including when a ray re-enters after a cavity.
+              if(camera_catch_doppler_line.and.((ray_index.gt.0).or.(ray_indexnext.gt.0))) then
+                 call lines_jnu_anu_from_nup_ndown_multi(sources_vertex_lines_nractivetot, &
+                      sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:),     &
+                      sources_local_doppler_curr,sources_local_turb_curr,                  &
+                      sources_local_temp_curr,nf_c,camera_frequencies(inu0:inu1),          &
+                      ln_anu_m(:,ic_m),ln_jnu_m(:,ic_m))
+              endif
+              if(ray_index.gt.0) then
                  half_ds = 0.5d0 * ray_ds
                  if(camera_catch_doppler_line) then
-                    call lines_jnu_anu_from_nup_ndown_multi(sources_vertex_lines_nractivetot, &
-                         sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:),     &
-                         sources_local_doppler_curr,sources_local_turb_curr,                  &
-                         sources_local_temp_curr,nf_c,camera_frequencies(inu0:inu1),          &
-                         ln_anu_m(:,ic_m),ln_jnu_m(:,ic_m))
-                    !
                     nsteps_m(1:nf_c) = 0
                     any_jump = .false.
                     do ispec=1,lines_nr_species
@@ -3667,6 +3669,13 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                  jnu_curr = snu_curr * (anu_curr+1d-99)
               endif
               !
+              ! Evaluate both entry and exit endpoints, but integrate only inside the grid.
+              if(camera_catch_doppler_line.and.((ray_index.gt.0).or.(ray_indexnext.gt.0))) then
+                 call lines_jnu_anu_from_nup_ndown(sources_vertex_lines_nractivetot, &
+                      sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:), &
+                      sources_local_doppler_curr,sources_local_turb_curr, &
+                      sources_local_temp_curr,camera_frequencies(inu),ln_anu_curr,ln_jnu_curr)
+              endif
               if(ray_index.gt.0) then
                  !
                  ! Decide if we do "normal" second order integration, or
@@ -3683,20 +3692,6 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                     ! width. If so, we will do substeps along this ray segment.
                     !
                     nu = camera_frequencies(inu)
-                    !
-                    ! Call the line module to make the final computation
-                    ! from source function and nup and ndown to j_nu and 
-                    ! alpha_nu for the endpoint of the current ray segment.
-                    ! This is for the line contributions only. The continuum
-                    ! stuff is already done before.
-                    !
-                    call lines_jnu_anu_from_nup_ndown(sources_vertex_lines_nractivetot, &
-                         sources_local_line_nup_curr(:),&
-                         sources_local_line_ndown_curr(:),&
-                         sources_local_doppler_curr,&
-                         sources_local_turb_curr,&
-                         sources_local_temp_curr,&
-                         camera_frequencies(inu),ln_anu_curr,ln_jnu_curr)
                     !
                     ! Now check if there is any line that Doppler-jumps
                     ! over the current wavelength-of-sight...
