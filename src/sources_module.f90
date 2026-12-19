@@ -80,6 +80,7 @@ module sources_module
   double precision, allocatable :: sources_vertex_doppler(:)
   double precision, allocatable :: sources_vertex_turb(:)
   double precision, allocatable :: sources_vertex_temp(:)
+  double precision, allocatable :: sources_cell_lorentz(:),sources_vertex_lorentz(:)
   double precision, allocatable :: sources_vertex_line_nup(:,:)
   double precision, allocatable :: sources_vertex_line_ndown(:,:)
   double precision, allocatable :: sources_cell_doppler(:)
@@ -345,6 +346,9 @@ subroutine sources_init(nrfreq,frequencies,secondorder,doppcatch)
 !             allocate(sources_cell_turb(1:amr_nrleafs_max))
         if(.not.allocated(sources_vertex_temp))                    &
              allocate(sources_vertex_temp(1:amr_nr_vertices_max))
+        ! The Voigt hook runs on cell workers, which may never trace those rays.
+        if((lines_profile.eq.1).and.(.not.allocated(sources_cell_lorentz))) &
+             allocate(sources_cell_lorentz(amr_nrleafs_max),sources_vertex_lorentz(amr_nr_vertices_max))
 !        if(.not.allocated(sources_cell_temp))                    &
 !             allocate(sources_cell_temp(1:amr_nrleafs_max))
      endif
@@ -753,6 +757,7 @@ subroutine sources_cleanup()
   if(allocated(sources_vertex_turb)) deallocate(sources_vertex_turb)
 !  if(allocated(sources_cell_turb)) deallocate(sources_cell_turb)
   if(allocated(sources_vertex_temp)) deallocate(sources_vertex_temp)
+  if(allocated(sources_cell_lorentz)) deallocate(sources_cell_lorentz,sources_vertex_lorentz)
 !  if(allocated(sources_cell_temp)) deallocate(sources_cell_temp)
   if(allocated(sources_vertex_line_nup)) deallocate(sources_vertex_line_nup)
   if(allocated(sources_vertex_line_ndown)) deallocate(sources_vertex_line_ndown)
@@ -1726,7 +1731,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
   implicit none
   integer :: inu,icell,ivt,ix,iy,iz,cnt,icnt,ispec,il,max_act
   integer :: ixx,iyy,izz,idx_c,ix_c,iy_c,iz_c
-  double precision :: nu,snu(1:4),anu,dpl,trb,tmp,inv_cnt
+  double precision :: nu,snu(1:4),anu,dpl,trb,tmp,lor,inv_cnt
   double precision :: r,theta,phi
   double precision :: dirx,diry,dirz
   double precision, allocatable :: src(:,:),alp(:)
@@ -1829,6 +1834,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
      !
      if(dc_compute) then
         sources_cell_doppler(ray_index) = lines_ray_doppler(1)
+        if(lines_profile.eq.1) sources_cell_lorentz(ray_index) = lines_ray_lorentz_delta(1)
         call lines_get_active_nup_ndown(sources_vertex_lines_nractivetot,nup,ndown)
         do icnt=1,sources_vertex_lines_nractivetot
            sources_cell_line_nup(icnt,ray_index)   = nup(icnt)
@@ -1843,7 +1849,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
   !
   ! Now average these onto the corner vertices in parallel
   !
-  !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(ivt,snu,anu,cnt,dpl,trb,tmp,inv_cnt, &
+  !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(ivt,snu,anu,cnt,dpl,trb,tmp,lor,inv_cnt, &
   !$OMP& ixx,iyy,izz,ix,iy,iz,idx_c,ix_c,iy_c,iz_c,icnt,nup,ndown)
   if(dc_compute) then
      allocate(nup(1:sources_vertex_lines_nractivetot))
@@ -1858,6 +1864,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
         dpl        = 0.d0
         trb        = 0.d0
         tmp        = 0.d0
+        lor        = 0.d0
         nup(:)     = 0.d0
         ndown(:)   = 0.d0
      endif
@@ -1917,6 +1924,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
                     dpl = dpl + sources_cell_doppler(idx_c)
                     if(allocated(lines_microturb)) trb = trb + lines_microturb(idx_c)
                     tmp = tmp + gastemp(idx_c)
+                    if(lines_profile.eq.1) lor = lor + sources_cell_lorentz(idx_c)
                     do icnt=1,sources_vertex_lines_nractivetot
                        nup(icnt)   = nup(icnt)   + sources_cell_line_nup(icnt,idx_c)
                        ndown(icnt) = ndown(icnt) + sources_cell_line_ndown(icnt,idx_c)
@@ -1939,6 +1947,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
            dpl   = dpl * inv_cnt
            trb   = trb * inv_cnt
            tmp   = tmp * inv_cnt
+           lor   = lor * inv_cnt
            nup   = nup * inv_cnt
            ndown = ndown * inv_cnt
         endif
@@ -1953,6 +1962,7 @@ subroutine sources_compute_snualphanu_at_vertices(inu,inclstokes)
         sources_vertex_doppler(ivt) = dpl
         sources_vertex_turb(ivt)    = trb
         sources_vertex_temp(ivt)    = tmp
+        if(lines_profile.eq.1) sources_vertex_lorentz(ivt) = lor
         do icnt=1,sources_vertex_lines_nractivetot
            sources_vertex_line_nup(icnt,ivt)   = nup(icnt)
            sources_vertex_line_ndown(icnt,ivt) = ndown(icnt)
@@ -2003,7 +2013,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
   logical, intent(in) :: inclstokes
   integer :: nf_v,nst_v,icell,ivt,ix,iy,iz,cnt,icnt,ispec,il,max_act,ierr,k,ist
   integer :: ixx,iyy,izz,idx_c,ix_c,iy_c,iz_c
-  double precision :: dpl,trb,tmp,inv_cnt,r,theta,phi
+  double precision :: dpl,trb,tmp,lor,inv_cnt,r,theta,phi
   double precision :: dirx,diry,dirz
   double precision, allocatable :: cell_snu_m(:,:,:), cell_anu_m(:,:)
   double precision, allocatable :: src(:,:),alp(:),nup(:),ndown(:)
@@ -2141,6 +2151,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
      !
      if(dc_compute) then
         sources_cell_doppler(ray_index) = lines_ray_doppler(1)
+        if(lines_profile.eq.1) sources_cell_lorentz(ray_index) = lines_ray_lorentz_delta(1)
         call lines_get_active_nup_ndown(sources_vertex_lines_nractivetot,nup,ndown)
         do icnt=1,sources_vertex_lines_nractivetot
            sources_cell_line_nup(icnt,ray_index)   = nup(icnt)
@@ -2155,7 +2166,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
   !
   ! Pass 2: Average cell values onto corner vertices in parallel
   !
-  !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(ivt,cnt,dpl,trb,tmp,inv_cnt, &
+  !$OMP PARALLEL DEFAULT(SHARED) PRIVATE(ivt,cnt,dpl,trb,tmp,lor,inv_cnt, &
   !$OMP& ixx,iyy,izz,ix,iy,iz,idx_c,ix_c,iy_c,iz_c,icnt,k,ist,nup,ndown,snu_acc,anu_acc)
   if(.not.cont_zero) then
      allocate(snu_acc(1:nf_v,1:nst_v), anu_acc(1:nf_v))
@@ -2175,6 +2186,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
         dpl      = 0.d0
         trb      = 0.d0
         tmp      = 0.d0
+        lor      = 0.d0
         nup(:)   = 0.d0
         ndown(:) = 0.d0
      endif
@@ -2224,6 +2236,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
                     dpl = dpl + sources_cell_doppler(idx_c)
                     if(allocated(lines_microturb)) trb = trb + lines_microturb(idx_c)
                     tmp = tmp + gastemp(idx_c)
+                    if(lines_profile.eq.1) lor = lor + sources_cell_lorentz(idx_c)
                     do icnt=1,sources_vertex_lines_nractivetot
                        nup(icnt)   = nup(icnt)   + sources_cell_line_nup(icnt,idx_c)
                        ndown(icnt) = ndown(icnt) + sources_cell_line_ndown(icnt,idx_c)
@@ -2254,6 +2267,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
            sources_vertex_doppler(ivt) = dpl * inv_cnt
            sources_vertex_turb(ivt)    = trb * inv_cnt
            sources_vertex_temp(ivt)    = tmp * inv_cnt
+           if(lines_profile.eq.1) sources_vertex_lorentz(ivt) = lor * inv_cnt
            do icnt=1,sources_vertex_lines_nractivetot
               sources_vertex_line_nup(icnt,ivt)   = nup(icnt) * inv_cnt
               sources_vertex_line_ndown(icnt,ivt) = ndown(icnt) * inv_cnt
@@ -2269,6 +2283,7 @@ subroutine sources_compute_snualphanu_at_vertices_multi(inu0,inu1,inclstokes)
            sources_vertex_doppler(ivt) = 0.d0
            sources_vertex_turb(ivt)    = 0.d0
            sources_vertex_temp(ivt)    = 0.d0
+           if(lines_profile.eq.1) sources_vertex_lorentz(ivt) = 0.d0
            sources_vertex_line_nup(1:sources_vertex_lines_nractivetot,ivt)   = 0.d0
            sources_vertex_line_ndown(1:sources_vertex_lines_nractivetot,ivt) = 0.d0
         endif
@@ -2694,6 +2709,8 @@ subroutine sources_find_srcalp_interpol(x,y,z,snu,anu,inclstokes,is_spher)
         enddo
      endif
   endif
+  if(sources_catch_doppler_line.and.(lines_profile.eq.1)) &
+       lines_ray_lorentz_delta(1) = dot_product(ws(1:nverts),sources_vertex_lorentz(ivts(1:nverts)))
 end subroutine sources_find_srcalp_interpol
 
 
@@ -2795,6 +2812,8 @@ subroutine sources_find_srcalp_interpol_multi(x,y,z,is_spher,nf_m,snu_m,anu_m,in
   if(present(anu_max_out)) anu_max_out = amax_loc
   !
   if(sources_catch_doppler_line) then
+     if(lines_profile.eq.1) &
+          lines_ray_lorentz_delta(1) = dot_product(ws(1:nverts),sources_vertex_lorentz(ivts(1:nverts)))
      if(nverts.eq.2) then
         w1 = ws(1); w2 = ws(2)
         sources_local_doppler_curr       = w1*sources_vertex_doppler(ivts(1)) + w2*sources_vertex_doppler(ivts(2))

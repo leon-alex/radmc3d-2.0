@@ -2193,6 +2193,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   doubleprecision :: anu_prev,snu_prev(1:4),jnu_prev(1:4)
   doubleprecision :: anu_curr,snu_curr(1:4),jnu_curr(1:4)
   doubleprecision :: ln_anu_prev,ln_jnu_prev,ln_anu_curr,ln_jnu_curr
+  doubleprecision :: lorentz_prev,lorentz_end
   doubleprecision :: dtau1,e0,e1,ax,bx,proj,dnu_j,nu_lo,nu_hi
   doubleprecision :: nstp,nu,nu0,nu0_prev,nu0_curr
   doubleprecision :: ap,jp(1:4),sp(1:4),ac,jc(1:4),sc(1:4),theomax(1:4),qdr(1:4)
@@ -2294,6 +2295,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   snu_curr(1:4) = 0.d0
   jnu_curr(1:4) = 0.d0
   if(camera_catch_doppler_line) then
+     if(lines_profile.eq.1) lines_ray_lorentz_delta(1) = 0.d0
      ln_anu_prev = 0.d0
      ln_jnu_prev = 0.d0
      ln_anu_curr = 0.d0
@@ -3022,6 +3024,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
            ! Switch between integration of radiation field and 
            ! integration of the opacity.
            !
+           if(camera_catch_doppler_line.and.(lines_profile.eq.1)) lorentz_prev = lines_ray_lorentz_delta(1)
            if(use_vmulti.and.(camera_tracemode.eq.1)) then
               !
               ! Batched multi-wavelength 2nd-order & Doppler-catching integration:
@@ -3308,6 +3311,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                        sources_local_doppler_end       = sources_local_doppler_curr
                        sources_local_turb_end          = sources_local_turb_curr
                        sources_local_temp_end          = sources_local_temp_curr
+                       if(lines_profile.eq.1) lorentz_end = lines_ray_lorentz_delta(1)
                        do k_m=1,nf_c
                           inu    = inu0 + k_m - 1
                           nsteps = nsteps_m(k_m)
@@ -3368,6 +3372,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                 sources_local_doppler_curr       = eps1*sources_local_doppler_prev       + eps*sources_local_doppler_end
                                 sources_local_turb_curr          = eps1*sources_local_turb_prev          + eps*sources_local_turb_end
                                 sources_local_temp_curr          = eps1*sources_local_temp_prev          + eps*sources_local_temp_end
+                                if(lines_profile.eq.1) lines_ray_lorentz_delta(1) = eps1*lorentz_prev + eps*lorentz_end
                                 call lines_jnu_anu_from_nup_ndown(sources_vertex_lines_nractivetot, &
                                      sources_local_line_nup_curr(:),sources_local_line_ndown_curr(:), &
                                      sources_local_doppler_curr,sources_local_turb_curr,            &
@@ -3993,6 +3998,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                        sources_local_doppler_end         = sources_local_doppler_curr
                        sources_local_turb_end            = sources_local_turb_curr
                        sources_local_temp_end            = sources_local_temp_curr
+                       if(lines_profile.eq.1) lorentz_end = lines_ray_lorentz_delta(1)
                        !
                        ! Do loop over substepping
                        !
@@ -4016,6 +4022,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                                                eps * sources_local_turb_end
                           sources_local_temp_curr            = eps1 * sources_local_temp_prev            + &
                                                                eps * sources_local_temp_end
+                          if(lines_profile.eq.1) lines_ray_lorentz_delta(1) = eps1*lorentz_prev + eps*lorentz_end
                           !
                           ! Now calculate the alpha_nu and j_nu again
                           !
