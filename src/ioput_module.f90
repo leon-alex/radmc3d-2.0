@@ -1961,6 +1961,7 @@ subroutine read_sampling_points_3d(npt,xpt,ypt,zpt)
   !
   ! Now check if a sampling point file exists
   !
+  npt = 0
   inquire(file='sample_points.inp',exist=fex)
   if(fex) then
      open(unit=1,file='sample_points.inp')

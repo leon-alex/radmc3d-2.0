@@ -32,7 +32,7 @@ program radmc3d
         integer(c_int), value :: nthreads
      end subroutine radmc_pin_pcores_if_auto
   end interface
-  double precision, pointer :: xpt(:),ypt(:),zpt(:)
+  double precision, pointer :: xpt(:)=>null(),ypt(:)=>null(),zpt(:)=>null()
   ! Attila Juhasz  - vtkFieldName is the name of the scalar / vector field in
   ! the VTK file
   character*80 :: vtkFieldName
@@ -2850,7 +2850,7 @@ subroutine interpet_command_line_options(gotit,fromstdi,quit)
         !
         rt_incl_gascont_freefree  = .false.
         gotit = .true.
-     elseif(buffer(1:11).eq.'inclfreefree') then
+     elseif(buffer(1:12).eq.'inclfreefree') then
         !
         ! Include gas free-free in images/spectra. Use this last on the command line
         ! to ensure it has effect.
