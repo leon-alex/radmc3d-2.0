@@ -3944,21 +3944,46 @@ static const char radmc_dig2[200] =
     "6061626364656667686970717273747576777879"
     "8081828384858687888990919293949596979899";
 
-static const double radmc_pow10_pos[106] = {
-    1e0,   1e1,   1e2,   1e3,   1e4,   1e5,   1e6,   1e7,   1e8,   1e9,
-    1e10,  1e11,  1e12,  1e13,  1e14,  1e15,  1e16,  1e17,  1e18,  1e19,
-    1e20,  1e21,  1e22,  1e23,  1e24,  1e25,  1e26,  1e27,  1e28,  1e29,
-    1e30,  1e31,  1e32,  1e33,  1e34,  1e35,  1e36,  1e37,  1e38,  1e39,
-    1e40,  1e41,  1e42,  1e43,  1e44,  1e45,  1e46,  1e47,  1e48,  1e49,
-    1e50,  1e51,  1e52,  1e53,  1e54,  1e55,  1e56,  1e57,  1e58,  1e59,
-    1e60,  1e61,  1e62,  1e63,  1e64,  1e65,  1e66,  1e67,  1e68,  1e69,
-    1e70,  1e71,  1e72,  1e73,  1e74,  1e75,  1e76,  1e77,  1e78,  1e79,
-    1e80,  1e81,  1e82,  1e83,  1e84,  1e85,  1e86,  1e87,  1e88,  1e89,
-    1e90,  1e91,  1e92,  1e93,  1e94,  1e95,  1e96,  1e97,  1e98,  1e99,
-    1e100, 1e101, 1e102, 1e103, 1e104, 1e105
+static const long double radmc_pow10_pos[] = {
+    1e0L,   1e1L,   1e2L,   1e3L,   1e4L,   1e5L,   1e6L,   1e7L,   1e8L,   1e9L,
+    1e10L,  1e11L,  1e12L,  1e13L,  1e14L,  1e15L,  1e16L,  1e17L,  1e18L,  1e19L,
+    1e20L,  1e21L,  1e22L,  1e23L,  1e24L,  1e25L,  1e26L,  1e27L,  1e28L,  1e29L,
+    1e30L,  1e31L,  1e32L,  1e33L,  1e34L,  1e35L,  1e36L,  1e37L,  1e38L,  1e39L,
+    1e40L,  1e41L,  1e42L,  1e43L,  1e44L,  1e45L,  1e46L,  1e47L,  1e48L,  1e49L,
+    1e50L,  1e51L,  1e52L,  1e53L,  1e54L,  1e55L,  1e56L,  1e57L,  1e58L,  1e59L,
+    1e60L,  1e61L,  1e62L,  1e63L,  1e64L,  1e65L,  1e66L,  1e67L,  1e68L,  1e69L,
+    1e70L,  1e71L,  1e72L,  1e73L,  1e74L,  1e75L,  1e76L,  1e77L,  1e78L,  1e79L,
+    1e80L,  1e81L,  1e82L,  1e83L,  1e84L,  1e85L,  1e86L,  1e87L,  1e88L,  1e89L,
+    1e90L,  1e91L,  1e92L,  1e93L,  1e94L,  1e95L,  1e96L,  1e97L,  1e98L,  1e99L,
+    1e100L, 1e101L, 1e102L, 1e103L, 1e104L, 1e105L, 1e106L, 1e107L, 1e108L, 1e109L,
+    1e110L, 1e111L, 1e112L, 1e113L, 1e114L
 };
 
-static inline void radmc_init_pow10_c(void) { }
+/* For 1e-98 <= av <= 1e98, scale once to 6 or 14 significant digits.
+ * Near a rounding midpoint, let libc round the original value to avoid
+ * double rounding and to preserve ties-to-even. */
+static inline uint64_t radmc_decimal_digits(double av, int digits, int *e)
+{
+    uint64_t bits;
+    memcpy(&bits, &av, sizeof(bits));
+    const int exp2 = (int)(bits >> 52) - 1023;
+    *e = (((exp2 + 1024) * 78913) >> 18) - 307;
+    const int shift = digits - *e;
+    const long double limit = radmc_pow10_pos[digits];
+    long double m = shift >= 0 ? av * radmc_pow10_pos[shift] : av / radmc_pow10_pos[-shift];
+    if (m >= limit) { m *= 0.1L; ++*e; }
+    else if (m < limit * 0.1L) { m *= 10.0L; --*e; }
+
+    const int64_t q = (int64_t)(m + 0.5L);
+    if (__builtin_expect(fabsl(m - q) >= 0.5L - 2.5L * LDBL_EPSILON * m, 0)) {
+        char tmp[32];
+        snprintf(tmp, sizeof(tmp), "%.*E", digits - 1, av);
+        *e = atoi(tmp + digits + 2) + 1;
+        tmp[1] = tmp[0];  /* drop the decimal point */
+        return strtoull(tmp + 1, NULL, 10);
+    }
+    return (uint64_t)q;
+}
 
 static inline void radmc_fmt_e21_14_one(double val, char * __restrict s)
 {
@@ -3985,19 +4010,8 @@ static inline void radmc_fmt_e21_14_one(double val, char * __restrict s)
         return;
     }
 
-    uint64_t bits;
-    memcpy(&bits, &av, sizeof(bits));
-    const int exp2 = (int)((bits >> 52) & 0x7ffU) - 1023;
-    /* floor(exp2 * log10(2)) + 1 within +/-1, using strictly non-negative shift */
-    int e = (((exp2 + 1024) * 78913) >> 18) - 307;
-    if (e < -100) e = -100;
-    if (e >  100) e =  100;
-
-    double m = (e >= 0) ? (av / radmc_pow10_pos[e]) : (av * radmc_pow10_pos[-e]);
-    if (m >= 1.0)      { m *= 0.1;  e += 1; }
-    else if (m < 0.1)  { m *= 10.0; e -= 1; }
-
-    uint64_t q = (uint64_t)(m * 1.0e14 + 0.5);
+    int e;
+    uint64_t q = radmc_decimal_digits(av, 14, &e);
     if (__builtin_expect(q >= 100000000000000ULL, 0)) {
         q = 10000000000000ULL;
         e += 1;
@@ -4063,18 +4077,8 @@ static inline void radmc_fmt_e13_6_one(double val, char * __restrict s)
         return;
     }
 
-    uint64_t bits;
-    memcpy(&bits, &av, sizeof(bits));
-    const int exp2 = (int)((bits >> 52) & 0x7ffU) - 1023;
-    int e = (((exp2 + 1024) * 78913) >> 18) - 307;
-    if (e < -100) e = -100;
-    if (e >  100) e =  100;
-
-    double m = (e >= 0) ? (av / radmc_pow10_pos[e]) : (av * radmc_pow10_pos[-e]);
-    if (m >= 1.0)      { m *= 0.1;  e += 1; }
-    else if (m < 0.1)  { m *= 10.0; e -= 1; }
-
-    uint32_t q = (uint32_t)(m * 1.0e6 + 0.5);
+    int e;
+    uint32_t q = (uint32_t)radmc_decimal_digits(av, 6, &e);
     if (__builtin_expect(q >= 1000000U, 0)) {
         q = 100000U;
         e += 1;
@@ -4107,7 +4111,6 @@ static inline void radmc_fmt_e13_6_one(double val, char * __restrict s)
 
 void radmc_fmt_e21_14_row(int nx, int donoclip, const double * __restrict vals, char * __restrict out)
 {
-    radmc_init_pow10_c();
     for (int ix = 0; ix < nx; ++ix) {
         char *dst = out + (size_t)ix * 22;
         const double v = vals[ix];
@@ -4126,7 +4129,6 @@ void radmc_fmt_e21_14_stokes_row(
     const double * __restrict vU, const double * __restrict vV,
     char * __restrict out)
 {
-    radmc_init_pow10_c();
     for (int ix = 0; ix < nx; ++ix) {
         char *dst = out + (size_t)ix * 89;
         const double st[4] = { vI[ix], vQ[ix], vU[ix], vV[ix] };
@@ -4151,7 +4153,6 @@ void radmc_fmt_e13_6_t3d_row(
     const double * __restrict vz,
     char * __restrict out)
 {
-    radmc_init_pow10_c();
     for (int ix = 0; ix < nx; ++ix) {
         char *dst = out + (size_t)ix * 43;
         radmc_fmt_e13_6_one(vx[ix], dst);

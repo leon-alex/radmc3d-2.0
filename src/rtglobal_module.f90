@@ -1202,11 +1202,7 @@ subroutine read_scalarfield(unit,style,precis,nc,nv1,nv2,iv1,iv2, &
      if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8)) then
         if(present(scalar0)) then
            read(unit) scalar0(1:nc)
-           if(present(floor)) then
-              do i=1,nc
-                 if(scalar0(i).lt.fl) scalar0(i) = fl
-              enddo
-           endif
+           scalar0 = max(scalar0,fl)
         else
            block
               integer, parameter :: IOBUF = 65536
@@ -1218,25 +1214,9 @@ subroutine read_scalarfield(unit,style,precis,nc,nv1,nv2,iv1,iv2, &
                  nchk = min(IOBUF, nrem)
                  read(unit) dbuf(1:nchk)
                  if(present(scalar1)) then
-                    if(present(floor)) then
-                       do i=1,nchk
-                          scalar1(iv1,pos+i) = max(dbuf(i),fl)
-                       enddo
-                    else
-                       do i=1,nchk
-                          scalar1(iv1,pos+i) = dbuf(i)
-                       enddo
-                    endif
+                    scalar1(iv1,pos+1:pos+nchk) = max(dbuf(1:nchk),fl)
                  elseif(present(scalar2)) then
-                    if(present(floor)) then
-                       do i=1,nchk
-                          scalar2(iv1,iv2,pos+i) = max(dbuf(i),fl)
-                       enddo
-                    else
-                       do i=1,nchk
-                          scalar2(iv1,iv2,pos+i) = dbuf(i)
-                       enddo
-                    endif
+                    scalar2(iv1,iv2,pos+1:pos+nchk) = max(dbuf(1:nchk),fl)
                  endif
                  pos = pos + nchk
                  nrem = nrem - nchk
@@ -1434,13 +1414,7 @@ subroutine read_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1,floor, &
      if((.not.amr_tree_present).and.(amr_style.lt.10).and.(nrcellsinp.eq.nc).and.(precis.eq.8).and. &
           present(vector0).and.(nv.eq.nv0)) then
         read(unit) vector0(1:nv,1:nc)
-        if(present(floor)) then
-           do index=1,nc
-              do i=1,nv
-                 if(vector0(i,index).lt.fl) vector0(i,index) = fl
-              enddo
-           enddo
-        endif
+        vector0 = max(fl,vector0)
      else
         block
            integer :: nchunk, nrem, nchk, kbuf
@@ -1475,16 +1449,8 @@ subroutine read_vectorfield(unit,style,precis,nv0,nv,nc,nv1,iv1,floor, &
                  do kbuf=1,nchk
                     if(index.lt.0) exit
                     if(index.gt.0) then
-                       if(present(floor)) then
-                          do i=1,nv
-                             thedata(i) = max(fl, dbuf(i,kbuf))
-                          enddo
-                          if(present(vector0)) vector0(1:nv,index) = thedata(1:nv)
-                          if(present(vector1)) vector1(1:nv,iv1,index) = thedata(1:nv)
-                       else
-                          if(present(vector0)) vector0(1:nv,index) = dbuf(1:nv,kbuf)
-                          if(present(vector1)) vector1(1:nv,iv1,index) = dbuf(1:nv,kbuf)
-                       endif
+                       if(present(vector0)) vector0(1:nv,index) = max(fl,dbuf(1:nv,kbuf))
+                       if(present(vector1)) vector1(1:nv,iv1,index) = max(fl,dbuf(1:nv,kbuf))
                     endif
                     call amr_nextcell(index)
                  enddo
