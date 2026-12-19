@@ -8874,7 +8874,7 @@ int radmc_lvg_solve4_avx2(
     for (int p = 0; p < npartner; ++p) {
         const int nt  = col_ntemp[p];
         const int ntr = col_ntrans[p];
-        if (nt < 2 || ntr <= 0) continue;
+        if (nt < 1 || ntr <= 0) continue;
         const double * __restrict tarr = col_temps + (size_t)p * (size_t)ntempmax;
         const int * __restrict ciup    = col_iup   + (size_t)p * (size_t)ntransmax;
         const int * __restrict cidown  = col_idown + (size_t)p * (size_t)ntransmax;
@@ -8888,7 +8888,7 @@ int radmc_lvg_solve4_avx2(
             const int src = (amask & (1 << l)) ? l : donor;
             const double T = gast4[src];
             const double cnd = cnd4_in[(size_t)p * 4 + (size_t)src];
-            if (T >= tarr[nt - 1]) {
+            if (nt > 1 && T >= tarr[nt - 1]) {
                 if (amask & (1 << l)) {
                     fallback_mask |= (1 << l);
                     amask &= ~(1 << l);
@@ -8898,7 +8898,7 @@ int radmc_lvg_solve4_avx2(
             }
             int idx;
             double eps;
-            if (T < tarr[0]) {
+            if (nt == 1 || T < tarr[0]) {
                 idx = 0; eps = 0.0;
             } else {
                 int lo = 0, hi = nt - 1;
@@ -8931,7 +8931,8 @@ int radmc_lvg_solve4_avx2(
 
         if (same_it) {
             const double * __restrict r0 = rp + (size_t)it[0] * (size_t)ntransmax;
-            const double * __restrict r1 = rp + (size_t)(it[0] + 1) * (size_t)ntransmax;
+            /* A single tabulated rate is constant. Do not fetch a second column. */
+            const double * __restrict r1 = nt == 1 ? r0 : r0 + ntransmax;
             for (int tr = 0; tr < ntr; ++tr) {
                 const int iu = ciup[tr] - 1;
                 const int id = cidown[tr] - 1;

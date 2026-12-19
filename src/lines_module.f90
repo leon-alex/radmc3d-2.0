@@ -3550,6 +3550,49 @@ subroutine lines_solve_statequil_work(ispec,nlev,np_pad,nlin,jbar, &
 end subroutine lines_solve_statequil_work
 
 
+! Both scalar solvers use the same bracket, including a constant one-column table.
+subroutine lines_collision_bracket(ispec,ipartner,gast,lo,hi,eps)
+  implicit none
+  integer, intent(in) :: ispec,ipartner
+  double precision, intent(in) :: gast
+  integer, intent(out) :: lo,hi
+  double precision, intent(out) :: eps
+  integer :: nt,ih
+  nt = lines_collisions_ntemp(ipartner,ispec)
+  lo = 1
+  hi = 1
+  eps = 0.d0
+  if(nt.lt.1) stop 'ERROR: Empty collision temperature table'
+  if(nt.eq.1) return
+  associate(t => lines_collisions_temperatures(:,ipartner,ispec))
+    if(gast.le.t(1)) return
+    lo = 0
+    if((ipartner.le.32).and.(ispec.le.32)) then
+       ih = lines_coll_itemp_hint(ipartner,ispec)
+       if((ih.ge.1).and.(ih.lt.nt)) then
+          if(gast.lt.t(ih)) ih = ih-1
+          if(gast.gt.t(ih+1)) ih = ih+1
+          if((ih.ge.1).and.(ih.lt.nt)) then
+             if((gast.ge.t(ih)).and.(gast.le.t(ih+1))) lo = ih
+          endif
+       endif
+    endif
+    if(lo.eq.0) call hunt(t,nt,gast,lo)
+    if(lo.ge.nt) then
+       write(stdo,*) 'ERROR: Temperature out of range in collisional temperature table '
+       write(stdo,*) '       for ispec=',ispec,' ipartner=',ipartner,' temperature = ',gast
+       write(stdo,*) '       Largest temperature in table = ',t(nt)
+       call flush(stdo)
+       stop
+    endif
+    if((ipartner.le.32).and.(ispec.le.32)) lines_coll_itemp_hint(ipartner,ispec) = lo
+    hi = lo+1
+    eps = (gast-t(lo))/(t(hi)-t(lo))
+    if((eps.lt.0.d0).or.(eps.gt.1.d0)) stop 7729
+  end associate
+end subroutine lines_collision_bracket
+
+
 !--------------------------------------------------------------------------------
 !                COMPUTE THE COLLISION RATES FROM THE BASE RATE ARRAY
 !
@@ -3565,7 +3608,7 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
                                    col_ntrmax,col_iup,col_idown,           &
                                    col_rateud,col_ratedu)
   implicit none
-  integer :: nlev,nlin,ispec,itemp,itrans,npartner,npartnermax,ipartner
+  integer :: nlev,nlin,ispec,itemp,itemp2,itrans,npartner,npartnermax,ipartner
   integer :: col_ntrmax,ilevel,iup,idown
   integer :: col_iup(col_ntrmax,npartner),col_idown(col_ntrmax,npartner)
   double precision :: col_rateud(col_ntrmax,npartner),col_ratedu(col_ntrmax,npartner)
@@ -3593,25 +3636,7 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
   ! Loop over collision partners
   !
   do ipartner=1,lines_collisions_npartners_used(ispec)
-     call hunt(lines_collisions_temperatures(:,ipartner,ispec),   &
-               lines_collisions_ntemp(ipartner,ispec),gast,itemp)
-     if(itemp.ge.lines_collisions_ntemp(ipartner,ispec)) then
-        write(stdo,*) 'ERROR: Temperature out of range in collisional temperature table '
-        write(stdo,*) '       for ispec=',ispec,' ipartner=',ipartner,' temperature = ',gast
-        write(stdo,*) '       Largest temperature in table = ',   &
-             lines_collisions_temperatures(itemp,ipartner,ispec)
-        call flush(stdo)
-        stop
-     endif
-     if(itemp.ge.1) then
-        eps = (gast-lines_collisions_temperatures(itemp,ipartner,ispec)) / &
-             (lines_collisions_temperatures(itemp+1,ipartner,ispec)-       &
-              lines_collisions_temperatures(itemp,ipartner,ispec))
-     else
-        itemp = 1
-        eps   = 0.d0
-     endif
-     if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
+     call lines_collision_bracket(ispec,ipartner,gast,itemp,itemp2,eps)
      om_eps = 1.d0 - eps
      cnd    = collpartner_numden(ipartner)
      !
@@ -3624,7 +3649,7 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
            col_iup(itrans,ipartner)    = iup
            col_idown(itrans,ipartner)  = idown
            rud = cnd * (om_eps * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
-                           eps * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec))
+                           eps * lines_collisions_rates_t(itrans,itemp2,ipartner,ispec))
            col_rateud(itrans,ipartner) = rud
            col_ratedu(itrans,ipartner) = rud * (boltz(iup) * inv_boltz(idown))
         enddo
@@ -3635,7 +3660,7 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
            col_iup(itrans,ipartner)    = iup
            col_idown(itrans,ipartner)  = idown
            rud = cnd * (om_eps * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
-                           eps * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec))
+                           eps * lines_collisions_rates_t(itrans,itemp2,ipartner,ispec))
            col_rateud(itrans,ipartner) = rud
            if(inv_boltz(idown).gt.0.d0) then
               col_ratedu(itrans,ipartner) = rud * (boltz(iup) * inv_boltz(idown))
@@ -3661,7 +3686,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
   double precision, intent(in) :: gast,collpartner_numden(1:npartnermax)
   double precision, intent(out) :: cmat(nlev,nlev),boltz(nlev)
   logical, intent(out) :: boltz_ok
-  integer :: itemp,itrans,ipartner,ilevel,iup,idown,nt,ih,ntr
+  integer :: itemp,itemp2,itrans,ipartner,ilevel,iup,idown,ntr
   double precision :: eps,om_eps,cnd,w0,w1,inv_gast,gratio,dendivk,rud,rdu
   double precision :: inv_boltz(nlev),diag(nlev),rud_stk(2048)
   logical :: all_boltz_ok
@@ -3687,46 +3712,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
   cmat = 0.d0
   diag = 0.d0
   do ipartner=1,lines_collisions_npartners_used(ispec)
-     nt    = lines_collisions_ntemp(ipartner,ispec)
-     itemp = 0
-     if((ipartner.le.32).and.(ispec.le.32)) then
-        ih = lines_coll_itemp_hint(ipartner,ispec)
-        if((ih.ge.1).and.(ih.lt.nt)) then
-           if((gast.ge.lines_collisions_temperatures(ih,ipartner,ispec)).and. &
-              (gast.le.lines_collisions_temperatures(ih+1,ipartner,ispec))) then
-              itemp = ih
-           elseif((ih+2.le.nt).and. &
-                  (gast.ge.lines_collisions_temperatures(ih+1,ipartner,ispec)).and. &
-                  (gast.le.lines_collisions_temperatures(ih+2,ipartner,ispec))) then
-              itemp = ih + 1
-           elseif((ih.gt.1).and. &
-                  (gast.ge.lines_collisions_temperatures(ih-1,ipartner,ispec)).and. &
-                  (gast.le.lines_collisions_temperatures(ih,ipartner,ispec))) then
-              itemp = ih - 1
-           endif
-        endif
-     endif
-     if(itemp.eq.0) then
-        call hunt(lines_collisions_temperatures(:,ipartner,ispec), nt, gast, itemp)
-     endif
-     if(itemp.ge.nt) then
-        write(stdo,*) 'ERROR: Temperature out of range in collisional temperature table '
-        write(stdo,*) '       for ispec=',ispec,' ipartner=',ipartner,' temperature = ',gast
-        write(stdo,*) '       Largest temperature in table = ', &
-             lines_collisions_temperatures(itemp,ipartner,ispec)
-        call flush(stdo)
-        stop
-     endif
-     if(itemp.ge.1) then
-        if((ipartner.le.32).and.(ispec.le.32)) lines_coll_itemp_hint(ipartner,ispec) = itemp
-        eps = (gast-lines_collisions_temperatures(itemp,ipartner,ispec)) / &
-             (lines_collisions_temperatures(itemp+1,ipartner,ispec)-       &
-              lines_collisions_temperatures(itemp,ipartner,ispec))
-     else
-        itemp = 1
-        eps   = 0.d0
-     endif
-     if((eps.lt.0.).or.(eps.gt.1.)) stop 7729
+     call lines_collision_bracket(ispec,ipartner,gast,itemp,itemp2,eps)
      cnd = collpartner_numden(ipartner)
      if(cnd.eq.0.d0) cycle
      om_eps = 1.d0 - eps
@@ -3737,7 +3723,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
         !$OMP SIMD
         do itrans=1,ntr
            rud_stk(itrans) = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
-                             w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+                             w1 * lines_collisions_rates_t(itrans,itemp2,ipartner,ispec)
         enddo
         do itrans=1,ntr
            iup   = lines_collisions_levelup(itrans,ipartner,ispec)
@@ -3754,7 +3740,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
            iup   = lines_collisions_levelup(itrans,ipartner,ispec)
            idown = lines_collisions_leveldown(itrans,ipartner,ispec)
            rud   = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
-                   w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+                   w1 * lines_collisions_rates_t(itrans,itemp2,ipartner,ispec)
            rdu   = rud * (boltz(iup) * inv_boltz(idown))
            cmat(iup,idown) = cmat(iup,idown) + rdu
            cmat(idown,iup) = cmat(idown,iup) + rud
@@ -3766,7 +3752,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
            iup   = lines_collisions_levelup(itrans,ipartner,ispec)
            idown = lines_collisions_leveldown(itrans,ipartner,ispec)
            rud   = w0 * lines_collisions_rates_t(itrans,itemp,ipartner,ispec) + &
-                   w1 * lines_collisions_rates_t(itrans,itemp+1,ipartner,ispec)
+                   w1 * lines_collisions_rates_t(itrans,itemp2,ipartner,ispec)
            if(inv_boltz(idown).gt.0.d0) then
               rdu = rud * (boltz(iup) * inv_boltz(idown))
            else
