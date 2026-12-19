@@ -7693,10 +7693,6 @@ subroutine camera_make_spectrum()
   !
   ! Check
   !
-  if(rt_incl_lines.and.(lines_maxshift.le.0.d0)) then
-     write(stdo,*) 'INTERNAL ERROR in lines: lines_maxshift variable not set'
-     stop
-  endif
   if(igrid_coord.eq.10) then
      write(stdo,*) 'ERROR: In 1-D plane-parallel mode the spectrum mode is not'
      write(stdo,*) '       available, because for an infinitely large slab'
@@ -7802,6 +7798,10 @@ subroutine camera_make_spectrum()
   !
   if(rt_incl_lines) then
      call read_lines_all(1)
+     if(lines_maxshift.le.0.d0) then
+        write(stdo,*) 'INTERNAL ERROR in lines: lines_maxshift variable not set'
+        stop
+     endif
   endif
   !
   ! Now switch between different methods of making the spectrum
@@ -10628,10 +10628,6 @@ subroutine camera_make_circ_spectrum()
           'for spherical coordinates'
      stop
   endif
-  if(rt_incl_lines.and.(lines_maxshift.le.0.d0)) then
-     write(stdo,*) 'INTERNAL ERROR in lines: lines_maxshift variable not set'
-     stop
-  endif
   if((camera_nrfreq.le.0).or.(.not.allocated(camera_frequencies))) then
      write(stdo,*) 'ERROR: Somehow the frequencies for the spectrum are not set.'
      stop
@@ -10715,6 +10711,10 @@ subroutine camera_make_circ_spectrum()
   !
   if(rt_incl_lines) then
      call read_lines_all(1)
+     if(lines_maxshift.le.0.d0) then
+        write(stdo,*) 'INTERNAL ERROR in lines: lines_maxshift variable not set'
+        stop
+     endif
   endif
   !
   ! Now make all the circular images

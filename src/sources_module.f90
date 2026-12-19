@@ -1274,7 +1274,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes,skip_lines)
         if(debug_check_all.eq.1) then
            if(.not.allocated(lines_ray_levpop)) stop 3023
            if(.not.allocated(gas_chemspec_numberdens)) stop 3024
-           if((lines_mode.gt.0).and..not.allocated(lines_levelpop)) stop 3025
+           if((lines_mode.gt.0).and.(lines_nrlevels_subset_max.gt.0).and..not.allocated(lines_levelpop)) stop 3025
         endif
         !
         ! Compute the local level populations

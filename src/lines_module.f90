@@ -461,14 +461,10 @@ subroutine read_lines_all(action)
     call lines_precompute_tables()
   endif
   !
-  ! If lines_mode.ne.50 then we must have the number densities of
-  ! the molecules because we will compute the populations internally,
-  ! either via local prescriptions or full non-LTE. In principle, if
-  ! the full non-LTE is done and these populations are to be re-read
-  ! by RADMC-3D for ray-tracing, in that case it is not necessary to
-  ! read these, but it can't hurt either. 
+  ! Read densities for populations computed here. In mode 50 only
+  ! line-list species need densities, since they have no stored levels.
   !
-  if((lines_mode.ne.50).and.(lines_mode.ne.-10)) then 
+  if((lines_mode.ne.-10).and.((lines_mode.ne.50).or.allocated(lines_linelist_eup))) then
      call read_molecules_numberdensities(action)
   endif
   !
@@ -487,9 +483,9 @@ subroutine read_lines_all(action)
      call read_collpartner_numberdensities(action)
   endif
   !
-  ! If abs(lines_mode).eq.1 then read the partition functions
+  ! Line-list species always use LTE, even alongside non-LTE molecules.
   !
-  if((lines_mode.eq.1).or.(lines_mode.eq.-1)) then
+  if((abs(lines_mode).eq.1).or.allocated(lines_linelist_eup)) then
      call read_partition_function(action)
   endif
   !
@@ -514,7 +510,7 @@ subroutine read_lines_all(action)
   ! If lines_mode.ge.50, then read or compute the level populations if they
   ! are not yet in memory already. 
   !
-  if(lines_mode.ge.50) then 
+  if((lines_mode.ge.50).and.(lines_maxnrlevels.gt.0)) then
      call read_levelpop(action)
   endif
   !
@@ -1252,20 +1248,9 @@ subroutine read_linedata(action)
   enddo
   call lines_precompute_tables()
   !
-  ! Compute the total number of subset lines (handle linelist-only mode cleanly)
+  ! Line lists have no level subset, so all of their transitions may be active.
   !
-  lines_nrlines_subset_max=0
-  if(lines_maxnrlevels.gt.0) then
-     do ispec=1,lines_nr_species
-        lines_nrlines_subset_max = max(lines_nrlines_subset_max,    &
-                                       lines_nrlines_subset(ispec))
-     enddo
-  else
-     do ispec=1,lines_nr_species
-        lines_nrlines_subset_max = max(lines_nrlines_subset_max,    &
-                                       lines_nrlines(ispec))
-     enddo
-  endif
+  lines_nrlines_subset_max = maxval(merge(lines_nrlines_subset,lines_nrlines,lines_species_fullmolec))
   !
   ! Allocate a local arrays for lines_serial_addto_jnu_alpnu() or
   ! lines_ray1d_addto_jnu_alpnu()
@@ -2463,6 +2448,7 @@ subroutine read_partition_function(action)
   !
   lines_partition_ntempmax = 0
   do ispec=1,lines_nr_species
+     if(lines_species_fullmolec(ispec).and.(abs(lines_mode).ne.1)) cycle
      !
      ! First figure out where to seek the partition function data
      !
@@ -2540,6 +2526,7 @@ subroutine read_partition_function(action)
   ! them from a file or by computing them on-the-fly
   !
   do ispec=1,lines_nr_species
+     if(lines_species_fullmolec(ispec).and.(abs(lines_mode).ne.1)) cycle
      !
      ! Get the name of the species
      !
@@ -2584,7 +2571,7 @@ subroutine read_partition_function(action)
            ! warn the user that RADMC-3D uses ilevel=1 as the ground
            ! state energy
            !
-           write(*,*) '   Note: When using an external partition function, make sure that level 1 is the ground state.'
+           write(stdo,*) '   Note: When using an external partition function, make sure that level 1 is the ground state.'
            !
         else
            !
@@ -4834,6 +4821,10 @@ subroutine read_molecules_numberdensities(action)
   ! Now loop over all species
   !
   do ispec=1,lines_nr_species
+     if((lines_mode.eq.50).and.lines_species_fullmolec(ispec)) then
+        gas_chemspec_numberdens(ispec,:) = 0.d0
+        cycle
+     endif
      !
      ! Get the name of the species
      !
@@ -6068,20 +6059,22 @@ subroutine lines_find_active_lines_levels(nrfreq,&
         do inu=inu0,inu1
            dummy = abs(1.d0-frequencies(inu)*lines_inv_nu0(iline,ispec))
            if(dummy.lt.maxshift) then
-              do while((lines_lines_subset(ilinesub,ispec).lt.iline).and.&
-                   (ilinesub.lt.lines_nrlines_subset(ispec)))
-                 ilinesub = ilinesub + 1
-              enddo
-              if(lines_lines_subset(ilinesub,ispec).eq.iline) then
-                 active_nrlines(ispec) = active_nrlines(ispec) + 1
-                 active_lines(active_nrlines(ispec),ispec) = iline
-                 ilevel=lines_levelup(iline,ispec)
-                 active_dummy(ilevel) = 1
-                 ilevel=lines_leveldown(iline,ispec)
-                 active_dummy(ilevel) = 1
-              else
-                 write(stdo,*) 'WARNING: imol=',ispec,' iline=',iline,' in wavelength range, but not in subset!'
+              ! Only species with a level diagram are subject to level selection.
+              if(lines_species_fullmolec(ispec)) then
+                 do while(ilinesub.lt.lines_nrlines_subset(ispec))
+                    if(lines_lines_subset(ilinesub,ispec).ge.iline) exit
+                    ilinesub = ilinesub + 1
+                 enddo
+                 if(lines_nrlines_subset(ispec).eq.0) exit
+                 if(lines_lines_subset(ilinesub,ispec).ne.iline) then
+                    write(stdo,*) 'WARNING: imol=',ispec,' iline=',iline,' in wavelength range, but not in subset!'
+                    exit
+                 endif
+                 active_dummy(lines_levelup(iline,ispec)) = 1
+                 active_dummy(lines_leveldown(iline,ispec)) = 1
               endif
+              active_nrlines(ispec) = active_nrlines(ispec) + 1
+              active_lines(active_nrlines(ispec),ispec) = iline
               exit
            endif
         enddo
@@ -6136,6 +6129,7 @@ subroutine lines_automatic_subset_selection(nrfreq,      &
   ! Set a flag to .false.
   !
   redo = .false.
+  if(lines_maxnrlevels.eq.0) return
   !
   ! If the active_lines() array is not allocated we 
   ! have to "redo" everything anyway
@@ -6198,6 +6192,8 @@ subroutine lines_automatic_subset_selection(nrfreq,      &
      ! Do this only if this molecule is fully specified (i.e. is not
      ! given by just a linelist).
      !
+     dummy_active_nrlines(ispec) = 0
+     dummy_active_nrlevels(ispec) = 0
      if(lines_species_fullmolec(ispec)) then
         !
         ! Reset some stuff
@@ -6205,7 +6201,6 @@ subroutine lines_automatic_subset_selection(nrfreq,      &
         do ilevel=1,lines_maxnrlevels
            dummy_active_dummy(ilevel) = 0
         enddo
-        dummy_active_nrlines(ispec) = 0
         !
         ! Make a loop over all lines for which both levels are in the level subset
         !
@@ -6244,7 +6239,6 @@ subroutine lines_automatic_subset_selection(nrfreq,      &
         ! As the active levels and lines we take all that 
         ! are in the subset.
         !
-        dummy_active_nrlevels(ispec) = 0
         do ilevel=1,lines_nrlevels(ispec)
            if(dummy_active_dummy(ilevel).eq.1) then
               dummy_active_nrlevels(ispec) = dummy_active_nrlevels(ispec) + 1
@@ -6400,11 +6394,7 @@ subroutine lines_automatic_subset_selection(nrfreq,      &
      !
      ! Compute the total number of subset lines
      !
-     lines_nrlines_subset_max=0
-     do ispec=1,lines_nr_species
-        lines_nrlines_subset_max = max(lines_nrlines_subset_max,    &
-                                   lines_nrlines_subset(ispec))
-     enddo
+     lines_nrlines_subset_max = maxval(merge(lines_nrlines_subset,lines_nrlines,lines_species_fullmolec))
      lines_nrlevels_subset_max=0
      do ispec=1,lines_nr_species
         lines_nrlevels_subset_max = max(lines_nrlevels_subset_max,    &
@@ -6474,7 +6464,7 @@ subroutine lines_serial_addto_jnu_alpnu(nrfreq,inu0,inu1,freq,src,alp)
   !
   if(allocated(lines_linelist_eup)) then
      do ispec=1,lines_nr_species
-        if(.not.lines_species_fullmolec(ispec)) then
+        if(.not.lines_species_fullmolec(ispec).and.(active_nrlines(ispec).gt.0)) then
            !
            ! Find the location of the current temperature in the partition function table
            !
@@ -6849,7 +6839,7 @@ subroutine lines_get_active_nup_ndown(nlines,nup,ndown)
    !
    if(allocated(lines_linelist_eup)) then
       do ispec=1,lines_nr_species
-         if(.not.lines_species_fullmolec(ispec)) then
+         if(.not.lines_species_fullmolec(ispec).and.(active_nrlines(ispec).gt.0)) then
             !
             ! Find the location of the current temperature in the partition function table
             !
