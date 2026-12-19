@@ -3827,13 +3827,15 @@ endif
 dxy2 = dxy2_in
 dz2  = dz2_in
 !
+! For a two-root crossing, det_h/pa is the depth inside the cone at
+! closest approach. Ignore roundoff-sized excursions that can lose the return root.
 if(st2.gt.0.d0) then
    ct2   = amrray_finegrid_th(2,iy_loc,0)
    pa    = ct2*dxy2 - st2*dz2
    hb    = ct2*xydotdxy - st2*zdz
    pc    = ct2*xy2 - st2*z2
    det_h = hb*hb - pa*pc
-   if(det_h.gt.0.d0) then
+   if(det_h.gt.tiny*ct2*xy2*max(pa,0.d0)) then
       if(hb.lt.0.d0) then
          if(pc.gt.0.d0) then
             lhs_c = pc + cross_ds*hb
@@ -4215,7 +4217,7 @@ if(st2.gt.0.d0) then
    hb    = ct2*xydotdxy - st2*zdz
    pc    = ct2*xy2 - st2*z2
    det_h = hb*hb - pa*pc
-   if(det_h.gt.0.d0) then
+   if(det_h.gt.tiny*ct2*xy2*max(pa,0.d0)) then
       if(hb.lt.0.d0) then
          if(pc.gt.0.d0) then
             lhs_c = pc + cross_ds*hb
@@ -6643,7 +6645,7 @@ else
          hb    = ct2*xydotdxy - st2*zdz
          pc    = ct2*xy2 - st2*z2
          det_h = hb*hb - pa*pc
-         if(det_h.gt.0.d0) then
+         if(det_h.gt.tiny*ct2*xy2*max(pa,0.d0)) then
             if(hb.lt.0.d0) then
                if(pc.gt.0.d0) then
                   lhs_c = pc + cross_ds*hb

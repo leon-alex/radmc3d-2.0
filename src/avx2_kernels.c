@@ -1030,6 +1030,18 @@ void radmc_pol2d_accum_avx2(
  * and amrray_step_cart_reg.
  * ============================================================================ */
 
+#if RADMC_AVX2
+/* A grazing ray may acquire a spurious entry but no return root. For pa>0
+ * require the depth det/pa to exceed rounding error in ct2*xy2 - st2*z2. */
+static inline __m256d cone_entry_mask(__m256d st2, __m256d ct2, __m256d xy2, __m256d pa, __m256d det)
+{
+    const __m256d zero = _mm256_setzero_pd();
+    const __m256d tol = _mm256_mul_pd(_mm256_mul_pd(_mm256_set1_pd(1.e-14), ct2),
+                                     _mm256_mul_pd(xy2, _mm256_max_pd(pa, zero)));
+    return _mm256_and_pd(_mm256_cmp_pd(st2, zero, _CMP_GT_OQ), _mm256_cmp_pd(det, tol, _CMP_GT_OQ));
+}
+#endif
+
 static inline void mc_deposit_cumen(
     double * __restrict cumen, int icell1, int nspec, int single_thr,
     double dep1, double dep2)
@@ -1180,9 +1192,7 @@ int radmc_mc_walk4_spher2d_avx2(
             const __m256d vhb = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(
-                _mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ),
-                _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
 
@@ -3088,9 +3098,7 @@ int radmc_cam_trace4_spher2d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(
-                _mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ),
-                _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -4368,7 +4376,7 @@ int radmc_mc_walk4_spher3d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -5333,7 +5341,7 @@ int radmc_mc_scat4_spher3d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -5831,7 +5839,7 @@ int radmc_mc_scat4_spher2d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -6848,7 +6856,7 @@ int radmc_cam_trace4_spher3d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -7323,7 +7331,7 @@ int radmc_cam_trace4_2nd_spher2d_avx2(
             const __m256d vhb  = _mm256_fmsub_pd(vct2_1, vxydot, _mm256_mul_pd(vst2_1, vzdz));
             const __m256d vpc  = _mm256_fmsub_pd(vct2_1, vxy2, _mm256_mul_pd(vst2_1, vz2));
             const __m256d vdet = _mm256_fnmadd_pd(vpa, vpc, _mm256_mul_pd(vhb, vhb));
-            const __m256d m_ok = _mm256_and_pd(_mm256_cmp_pd(vst2_1, vzero, _CMP_GT_OQ), _mm256_cmp_pd(vdet, vzero, _CMP_GT_OQ));
+            const __m256d m_ok = cone_entry_mask(vst2_1, vct2_1, vxy2, vpa, vdet);
             const __m256d m_hb_lt = _mm256_cmp_pd(vhb, vzero, _CMP_LT_OQ);
             const __m256d m_big   = _mm256_cmp_pd(vcross_ds, v1e50, _CMP_GE_OQ);
             const __m256d vlhs = _mm256_fmadd_pd(vcross_ds, vhb, vpc);
@@ -7969,7 +7977,7 @@ static inline int step1_spher2d_geom(
         const double hb  = ct2_1 * xydot - st2_1 * zdz;
         const double pc  = ct2_1 * xy2   - st2_1 * z2;
         const double det = hb * hb - pa * pc;
-        if (det > 0.0) {
+        if (det > 1.e-14 * ct2_1 * xy2 * (pa > 0.0 ? pa : 0.0)) {
             if (hb < 0.0 && pc > 0.0) {
                 if (cross_ds >= 1.0e50 || (cross_ds * hb + pc) < 0.0 ||
                     ((pa * cross_ds + 2.0 * hb) * cross_ds + pc) <= 0.0) {

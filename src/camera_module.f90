@@ -5675,6 +5675,9 @@ subroutine camera_make_rect_image(img,tausurf)
      camera_pointing_cos_posang  = cos(camera_pointing_degr_posang*pi/180.)
      camera_pointing_sin_posang  = sin(camera_pointing_degr_posang*pi/180.)
      camera_observer_cos_theta   = cos(camera_observer_degr_theta*pi/180.)
+     ! Keep edge-on rays on the equator when the theta lookup rounds to pi/2.
+     if(igrid_coord.ge.100 .and. igrid_coord.lt.200 .and. abs(camera_observer_degr_theta).eq.90.d0) &
+          camera_observer_cos_theta = 0.d0
      camera_observer_sin_theta   = sin(camera_observer_degr_theta*pi/180.)
      camera_observer_cos_phi     = cos(camera_observer_degr_phi*pi/180.)
      camera_observer_sin_phi     = sin(camera_observer_degr_phi*pi/180.)
@@ -9617,6 +9620,8 @@ subroutine camera_make_circ_image()
   camera_pointing_cos_posang  = cos(camera_pointing_degr_posang*pi/180.)
   camera_pointing_sin_posang  = sin(camera_pointing_degr_posang*pi/180.)
   camera_observer_cos_theta   = cos(camera_observer_degr_theta*pi/180.)
+  if(igrid_coord.ge.100 .and. igrid_coord.lt.200 .and. abs(camera_observer_degr_theta).eq.90.d0) &
+       camera_observer_cos_theta = 0.d0
   camera_observer_sin_theta   = sin(camera_observer_degr_theta*pi/180.)
   camera_observer_cos_phi     = cos(camera_observer_degr_phi*pi/180.)
   camera_observer_sin_phi     = sin(camera_observer_degr_phi*pi/180.)

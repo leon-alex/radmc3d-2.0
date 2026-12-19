@@ -4107,7 +4107,7 @@ SUBROUTINE amrhunt(xx,n,x,jlo)
   if(xx(n).gt.xx(1)) then
      do while(jhi-jlo.gt.1)
         jm = ishft(jhi+jlo,-1)
-        if(x.gt.xx(jm)) then
+        if(x.ge.xx(jm)) then
            jlo = jm
         else
            jhi = jm
@@ -4123,6 +4123,9 @@ SUBROUTINE amrhunt(xx,n,x,jlo)
         endif
      enddo
   endif
+  ! Internal walls belong to the following cell. Include both exterior
+  ! walls, since a ray may enter along a face or through an edge.
+  if(x.eq.xx(n)) jlo = n-1
 END SUBROUTINE amrhunt
 ! C  (C) Copr. 1986-92 Numerical Recipes Software =v1.9"217..
 
