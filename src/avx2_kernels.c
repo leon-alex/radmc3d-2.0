@@ -12,6 +12,7 @@
 #include <unistd.h>
 #endif
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -448,6 +449,11 @@ void radmc_lubksb_avx2(const double * __restrict a,
         const double *c1 = a + (size_t)(j - 1) * (size_t)np;
         const double *c2 = a + (size_t)(j - 2) * (size_t)np;
         const double *c3 = a + (size_t)(j - 3) * (size_t)np;
+
+        /* A subnormal pivot can overflow its reciprocal even when b / pivot
+           is finite. Finish with the scalar division loop in that case. */
+        if (fabs(c0[j]) < DBL_MIN || fabs(c1[j-1]) < DBL_MIN ||
+            fabs(c2[j-2]) < DBL_MIN || fabs(c3[j-3]) < DBL_MIN) break;
 
 #if RADMC_AVX2
         __m256d vdiag = _mm256_set_pd(c3[j - 3], c2[j - 2], c1[j - 1], c0[j]);
@@ -2157,10 +2163,9 @@ int radmc_mc_walk4_cart_reg_avx2(
 }
 
 /* ============================================================================
- * Exact 53-bit IEEE-754 double-precision AVX2 exp(-x) for x >= 0
+ * Double-precision AVX2 exp(-x) for x >= 0
  * (Cody-Waite 89-bit ln(2) range reduction + 13th-order Estrin polynomial).
- * Max error < 0.7 ULP across [0, 708], exact 1.0 at x=0, exact 0.0 for x>=708.39.
- * Zero function call overhead, zero register spills.
+ * Target error < 0.7 ULP across [0, 708]. Flush subnormal results to zero.
  * ============================================================================ */
 #if RADMC_AVX2
 static inline __m256d exp_neg_avx2_pd(__m256d x)
@@ -2178,14 +2183,17 @@ static inline __m256d exp_neg_avx2_pd(__m256d x)
 
     const __m256d n  = _mm256_round_pd(_mm256_mul_pd(z, vinv_ln2),
                                        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256d r  = _mm256_fnmadd_pd(n, vln2_lo, _mm256_fnmadd_pd(n, vln2_hi, z));
+    const __m256d rh = _mm256_fnmadd_pd(n, vln2_hi, z);
+    const __m256d r  = _mm256_fnmadd_pd(n, vln2_lo, rh);
+    const __m256d dr = _mm256_fnmadd_pd(n, vln2_lo, _mm256_sub_pd(rh, r));
 
     const __m256d r2 = _mm256_mul_pd(r, r);
     const __m256d r4 = _mm256_mul_pd(r2, r2);
-    const __m256d r8 = _mm256_mul_pd(r4, r4);
 
-    /* 13th-order Estrin polynomial: remainder <= 4e-18 (< 0.02 ULP) on |r| <= ln(2)/2 */
+    /* Keep the roundoff of 1+r and the range reduction in the small tail,
+       then add that tail to 1+r only once. */
     const __m256d p01 = _mm256_add_pd(vone, r);
+    const __m256d err = _mm256_fmadd_pd(p01, dr, _mm256_add_pd(_mm256_sub_pd(vone, p01), r));
     const __m256d p23 = _mm256_fmadd_pd(_mm256_set1_pd(0x1.5555555555555p-3), r,
                                         _mm256_set1_pd(0x1.0000000000000p-1));
     const __m256d p45 = _mm256_fmadd_pd(_mm256_set1_pd(0x1.1111111111111p-7), r,
@@ -2199,12 +2207,11 @@ static inline __m256d exp_neg_avx2_pd(__m256d x)
     const __m256d p12 = _mm256_fmadd_pd(_mm256_set1_pd(0x1.6124613a86d09p-33), r,
                                         _mm256_set1_pd(0x1.1eed8eff8d898p-29));
 
-    const __m256d q0 = _mm256_fmadd_pd(r2, p23, p01);
     const __m256d q1 = _mm256_fmadd_pd(r2, p67, p45);
     const __m256d q2 = _mm256_fmadd_pd(r2, p10, p89);
-    const __m256d s0 = _mm256_fmadd_pd(r4, q1, q0);
     const __m256d s1 = _mm256_fmadd_pd(r4, p12, q2);
-    const __m256d poly = _mm256_fmadd_pd(r8, s1, s0);
+    const __m256d tail = _mm256_fmadd_pd(r2, _mm256_fmadd_pd(r4, s1, q1), p23);
+    const __m256d poly = _mm256_add_pd(p01, _mm256_fmadd_pd(r2, tail, err));
 
     const __m128i ni32  = _mm256_cvtpd_epi32(n);
     const __m256i ni64  = _mm256_cvtepi32_epi64(ni32);
