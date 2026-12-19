@@ -968,9 +968,10 @@ subroutine lines_compute_and_store_local_populations(action)
               do k4=nb4+1,4
                  nrdens4(k4) = nrdens4(1)
               enddo
+              ! Pack global densities in the order of this molecule's rate tables.
               do ip4=1,npart_u
                  do k4=1,nb4
-                    cnd4(k4,ip4) = collpartner_numberdens(ip4, idx4(k4))
+                    cnd4(k4,ip4) = collpartner_numberdens(lines_collisions_partners(ip4,ispec),idx4(k4))
                  enddo
                  do k4=nb4+1,4
                     cnd4(k4,ip4) = cnd4(1,ip4)
@@ -986,14 +987,14 @@ subroutine lines_compute_and_store_local_populations(action)
                        if(has_len_b) then
                           call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
                             lines_nrlines(ispec),npart_u,                                &
-                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            lines_collisions_nr_partner_names,gast4(k4),nrdens4(k4),     &
                             collpartner_numberdens(:,idx4(k4)),velgrad4(k4),             &
                             pop4(:,k4,ispec),lengthscale=lscale4(k4),                    &
                             turb=turb4(k4),niter_out=niter_cell)
                        else
                           call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
                             lines_nrlines(ispec),npart_u,                                &
-                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            lines_collisions_nr_partner_names,gast4(k4),nrdens4(k4),     &
                             collpartner_numberdens(:,idx4(k4)),velgrad4(k4),             &
                             pop4(:,k4,ispec),niter_out=niter_cell)
                        endif
@@ -1002,7 +1003,7 @@ subroutine lines_compute_and_store_local_populations(action)
                     else
                        call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
                             lines_nrlines(ispec),npart_u,                                &
-                            lines_collisions_npartmax,gast4(k4),nrdens4(k4),             &
+                            lines_collisions_nr_partner_names,gast4(k4),nrdens4(k4),     &
                             collpartner_numberdens(:,idx4(k4)),pop4(:,k4,ispec))
                     endif
                  elseif(lines_mode.eq.3) then
@@ -1391,7 +1392,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes,skip_lines)
                              endif
                              call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
                                lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               lines_collisions_nr_partner_names,gastemp(ray_index),        &
                                gas_chemspec_numberdens(ispec,ray_index),                    &
                                collpartner_numberdens(:,ray_index),                         &
                                velgrad,lines_ray_levpop(:,ispec,1),                         &
@@ -1400,7 +1401,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes,skip_lines)
                           else
                              call lines_compute_lvgpop(ispec,lines_nrlevels(ispec),         &
                                lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               lines_collisions_nr_partner_names,gastemp(ray_index),        &
                                gas_chemspec_numberdens(ispec,ray_index),                    &
                                collpartner_numberdens(:,ray_index),                         &
                                velgrad,lines_ray_levpop(:,ispec,1))
@@ -1426,7 +1427,7 @@ subroutine sources_get_src_alp(inu0,inu1,nf,src,alp,inclstokes,skip_lines)
                           endif
                           call lines_compute_optthinpop(ispec,lines_nrlevels(ispec),        &
                                lines_nrlines(ispec),lines_collisions_npartners_used(ispec), &
-                               lines_collisions_npartmax,gastemp(ray_index),                &
+                               lines_collisions_nr_partner_names,gastemp(ray_index),        &
                                gas_chemspec_numberdens(ispec,ray_index),                    &
                                collpartner_numberdens(:,ray_index),                         &
                                lines_ray_levpop(:,ispec,1))

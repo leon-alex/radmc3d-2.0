@@ -3638,7 +3638,7 @@ subroutine lines_compute_collrates(ispec,nlev,nlin,npartner,npartnermax,   &
   do ipartner=1,lines_collisions_npartners_used(ispec)
      call lines_collision_bracket(ispec,ipartner,gast,itemp,itemp2,eps)
      om_eps = 1.d0 - eps
-     cnd    = collpartner_numden(ipartner)
+     cnd    = collpartner_numden(lines_collisions_partners(ipartner,ispec))
      !
      ! Compute collisional rates using stride-1 transposed table and O(N_lev) reciprocal Boltzmann factors
      !
@@ -3713,7 +3713,7 @@ subroutine lines_compute_collmatrix(ispec,nlev,npartnermax,gast, &
   diag = 0.d0
   do ipartner=1,lines_collisions_npartners_used(ispec)
      call lines_collision_bracket(ispec,ipartner,gast,itemp,itemp2,eps)
-     cnd = collpartner_numden(ipartner)
+     cnd = collpartner_numden(lines_collisions_partners(ipartner,ispec))
      if(cnd.eq.0.d0) cycle
      om_eps = 1.d0 - eps
      w0     = cnd * om_eps
@@ -4208,7 +4208,7 @@ recursive subroutine lines_compute_lvgpop(ispec,nlev,nlin,npartner,         &
         write(stdo,*) 'npartner     = ',npartner
         write(stdo,*) 'gast         = ',gast
         write(stdo,*) 'nrdens       = ',nrdens
-        write(stdo,*) 'partn_nrdens = ',collpartner_numden(1:npartner)
+        write(stdo,*) 'partn_nrdens = ',collpartner_numden(lines_collisions_partners(1:npartner,ispec))
         write(stdo,*) 'velgrad      = ',velgrad
         if(present(lengthscale)) then
            write(stdo,*) 'lengthscl    = ',lengthscale
@@ -5063,7 +5063,6 @@ subroutine read_collpartner_numberdensities(action)
   if(allocated(collpartner_numberdens)) deallocate(collpartner_numberdens)
   !
   ! Allocate memory for the number density of each of the collisional partner.
-  ! TODO: Currently only reads in densities for 1 collisional partner
   !
   ! NOTE: We may in the future save some memory by not allocating this
   !       if none of the collisional partners have a number density file. For now
