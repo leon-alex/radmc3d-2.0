@@ -132,13 +132,11 @@ double precision, allocatable :: mc_align_mu(:)
 double precision, allocatable :: mc_align_orth(:,:,:),mc_align_para(:,:,:)
 double precision, allocatable :: mc_align_opcumul(:,:,:)
 !
-! For photon statistics 
-! (Must ensure huge range here)
+! For photon statistics, track packet IDs separately for each worker.
 !
-double precision,allocatable :: mc_ilastphot(:),mc_iphotcount(:)
-double precision :: mc_iphotcurr
-!!!!!integer(kind=8),allocatable :: mc_ilastphot(:),mc_iphotcount(:)
-!!!!!integer(kind=8) :: mc_iphotcurr
+integer(kind=8),allocatable :: mc_ilastphot(:,:)
+integer(kind=8) :: mc_iphotcurr
+double precision,allocatable :: mc_iphotcount(:)
 ! 
 ! For arrays of integrals as a function of temperature
 !
@@ -301,7 +299,7 @@ integer :: selectscat_iscat_last  = 1000000000
 ! OpenMP Parallellization:
 ! Global variables used in subroutine calls within the parallel region which are threadprivate
 !
-!$OMP THREADPRIVATE(id)
+!$OMP THREADPRIVATE(id,nthreads)
 !$OMP THREADPRIVATE(mc_tid)
 !$OMP THREADPRIVATE(photpkg,energy)
 !$OMP THREADPRIVATE(mc_enerpart)
@@ -518,6 +516,26 @@ end interface
 
 contains
 
+! Count down from the original ran2 seed, wrapping at 1 instead of
+! reflecting at zero (ran2 initializes both 0 and -1 to the same state).
+pure integer function mc_thread_seed(seed,tid)
+  implicit none
+  integer, intent(in) :: seed,tid
+  integer(kind=8), parameter :: max_seed = 2147483398_8  ! smaller ran2 modulus minus one
+  mc_thread_seed = -1 - int(modulo(max(1_8,abs(int(seed,8))) - 1 - tid,max_seed))
+end function mc_thread_seed
+
+! Dynamic scheduling can process packets out of order. A worker only
+! revisits a cell with the same packet ID while tracing that packet.
+subroutine mc_count_packet(icell)
+  implicit none
+  integer, intent(in) :: icell
+  if(mc_ilastphot(icell,mc_tid).eq.mc_iphotcurr) return
+  mc_ilastphot(icell,mc_tid) = mc_iphotcurr
+  !$OMP ATOMIC UPDATE
+  mc_iphotcount(icell) = mc_iphotcount(icell) + 1.d0
+end subroutine mc_count_packet
+
 !--------------------------------------------------------------------------
 !                    Initialize the Monte Carlo arrays
 !
@@ -538,7 +556,7 @@ subroutine montecarlo_init(params,ierr,mcaction,resetseed)
   integer :: ierr,mcaction
   logical, optional :: resetseed
   !
-  integer :: ispec,inu,iinu,itempl,istar,imu,iz
+  integer :: ispec,inu,iinu,itempl,istar,imu,iz,nth_max
   double precision :: temp,eps,dum,kapscat,g,orth,para,box_max(3)
   double precision :: dumarr6(1:6)
   logical :: iwarned,fex
@@ -1412,12 +1430,14 @@ subroutine montecarlo_init(params,ierr,mcaction,resetseed)
   ! If photon statistics are requested, then allocate the arrays
   !
   if(params%debug_write_stats.ne.0) then
-     allocate(mc_ilastphot(1:nrcellsmax),STAT=ierr)
+     nth_max = 1
+     !$ nth_max = omp_get_max_threads()
+     allocate(mc_ilastphot(nrcellsmax,0:nth_max-1),STAT=ierr)
      if(ierr.ne.0) then
         write(stdo,*) 'ERROR in Montecarlo Module: Could not allocate mc_ilastphot()'
         stop 
      endif
-     mc_ilastphot(:) = 0
+     mc_ilastphot = 0
      allocate(mc_iphotcount(1:nrcellsmax),STAT=ierr)
      if(ierr.ne.0) then
         write(stdo,*) 'ERROR in Montecarlo Module: Could not allocate mc_iphotcount()'
@@ -2996,7 +3016,7 @@ subroutine do_monte_carlo_bjorkmanwood(params,ierror,resetseed)
    !$ nthreads=OMP_get_num_threads()
    !$ mc_tid = id
    !$ write(stdo,*) 'Thread Nr',id,'of',nthreads,'threads in total'
-   !$ iseed=-abs(iseed_start+id)
+   !$ iseed=mc_thread_seed(iseed_start,id)
    !$OMP SINGLE
    !$ if(mc_use_cumen_tbuf) mc_cumen_nthr = nthreads
    !$OMP END SINGLE
@@ -3038,7 +3058,7 @@ subroutine do_monte_carlo_bjorkmanwood(params,ierror,resetseed)
             cnt_priv = 0_8
          endif
          !
-         call walk_full_path_bjorkmanwood(params,ierrpriv)
+         call walk_full_path_bjorkmanwood(params,ierrpriv,mc_visitcell,mc_revisitcell,mc_revisitcell_max,ieventcounttot)
          !
          if(ierrpriv.ne.0) then
             !$OMP CRITICAL(mc_emerg)
@@ -3079,7 +3099,7 @@ subroutine do_monte_carlo_bjorkmanwood(params,ierror,resetseed)
             cnt_priv = 0_8
          endif
          !
-         call walk_full_path_bjorkmanwood(params,ierrpriv)
+         call walk_full_path_bjorkmanwood(params,ierrpriv,mc_visitcell,mc_revisitcell,mc_revisitcell_max,ieventcounttot)
          !
          if(ierrpriv.ne.0) then
             !$OMP CRITICAL(mc_emerg)
@@ -3854,7 +3874,9 @@ subroutine do_monte_carlo_scattering(params,ierror,resetseed,scatsrc,meanint)
         !$ nthreads=OMP_get_num_threads()
         !$ mc_tid = id
         !$ write(stdo,*) 'Thread Nr',id,'of',nthreads,'threads in total'
-        !$ iseed=-abs(iseed_start+id)
+        !$ iseed=mc_thread_seed(iseed_start,id)
+        ! Packet numbering restarts at each frequency.
+        if(inu.gt.1.and.allocated(mc_ilastphot)) mc_ilastphot(:,mc_tid) = 0
         !$OMP SINGLE
         !$ if(mcscat_use_tbuf) mcscat_tbuf_nthr = nthreads
         !$OMP END SINGLE
@@ -3904,7 +3926,7 @@ subroutine do_monte_carlo_scattering(params,ierror,resetseed,scatsrc,meanint)
                  endif
                  cnt_priv = 0_8
               endif
-              call walk_full_path_scat(params,inu,ierrpriv)
+              call walk_full_path_scat(params,inu,ierrpriv,ieventcounttot)
               if(ierrpriv.ne.0) then
                  !$OMP CRITICAL(mc_emerg)
                  mc_emergency_break = .true.
@@ -3934,7 +3956,7 @@ subroutine do_monte_carlo_scattering(params,ierror,resetseed,scatsrc,meanint)
                  endif
                  cnt_priv = 0_8
               endif
-              call walk_full_path_scat(params,inu,ierrpriv)
+              call walk_full_path_scat(params,inu,ierrpriv,ieventcounttot)
               if(ierrpriv.ne.0) then
                  !$OMP CRITICAL(mc_emerg)
                  mc_emergency_break = .true.
@@ -6326,10 +6348,13 @@ end subroutine mc_launch_thermal_photon
 !     the energy lost by a package. It only stops after leaving 
 !     the grid.
 !--------------------------------------------------------------------------
-subroutine walk_full_path_bjorkmanwood(params,ierror)
+subroutine walk_full_path_bjorkmanwood(params,ierror,visitcell,revisitcell,revisitcell_max,ievent_tot)
   implicit none
   type(mc_params) :: params
   integer :: ierror
+  ! Use the caller's OpenMP reduction copies, as in the four-packet walk.
+  double precision, intent(inout) :: visitcell,revisitcell,revisitcell_max
+  integer(kind=8), intent(inout) :: ievent_tot
   !
   double precision :: taupath
   double precision :: dir(1:3),enold,albedo,dum,g,rn
@@ -6376,9 +6401,9 @@ subroutine walk_full_path_bjorkmanwood(params,ierror)
         ! must reset the counter), or we end our journey. In either case
         ! we update the global counters for the statistics.
         !
-        mc_visitcell   = mc_visitcell + count_samecell + 1
-        mc_revisitcell = mc_revisitcell + count_samecell*count_samecell
-        mc_revisitcell_max = max(mc_revisitcell_max,1.d0*count_samecell)
+        visitcell   = visitcell + count_samecell + 1
+        revisitcell = revisitcell + dble(count_samecell)*count_samecell
+        revisitcell_max = max(revisitcell_max,1.d0*count_samecell)
         count_samecell = 0
      else
         !
@@ -6518,7 +6543,7 @@ subroutine walk_full_path_bjorkmanwood(params,ierror)
      !
      ! For debugging: Increase event counter
      !
-     ieventcounttot = ieventcounttot + 1
+     ievent_tot = ievent_tot + 1
      !
      ! If requested, see if we can do a Modified Random Walk (MRW) from
      ! this point onward until we exit the cell again. This is 
@@ -7894,10 +7919,11 @@ end subroutine mc_run_scat_batch4
 !--------------------------------------------------------------------------
 !         WALK THE RANDOM WALK UNTIL PHOTON ENERGY IS LOW OR ESCAPED
 !--------------------------------------------------------------------------
-subroutine walk_full_path_scat(params,inu,ierror)
+subroutine walk_full_path_scat(params,inu,ierror,ievent_tot)
   implicit none
   type(mc_params) :: params
   integer :: ierror,inu
+  integer(kind=8), intent(inout) :: ievent_tot
   !
   double precision :: taupath,ener,g
   double precision :: dirnewx,dirnewy,dirnewz
@@ -8029,7 +8055,7 @@ subroutine walk_full_path_scat(params,inu,ierror)
      ! For debugging: Increase event counter
      !
 !!     ieventcount = ieventcount + 1
-     ieventcounttot = ieventcounttot + 1
+     ievent_tot = ievent_tot + 1
      !
      ! For selectscat: Increase counter
      !
@@ -8383,18 +8409,7 @@ subroutine walk_cells_thermal(params,taupath,iqactive,arrived, &
   !
   ok = .true.
   do while(ok)
-     if(params%debug_write_stats.ne.0) then
-        if(ray_index.ge.1) then
-           if(mc_iphotcurr.gt.mc_ilastphot(ray_index)) then
-              !$OMP CRITICAL(mc_stats)
-              if(mc_iphotcurr.gt.mc_ilastphot(ray_index)) then
-                 mc_iphotcount(ray_index) = mc_iphotcount(ray_index) + 1
-                 mc_ilastphot(ray_index)  = mc_iphotcurr
-              endif
-              !$OMP END CRITICAL(mc_stats)
-           endif
-        endif
-     endif
+     if(params%debug_write_stats.ne.0.and.ray_index.ge.1) call mc_count_packet(ray_index)
      !
      prev_x     = ray_cart_x
      prev_y     = ray_cart_y
@@ -8981,18 +8996,7 @@ subroutine walk_cells_scat(params,taupath,ener,inu,arrived,ispecc,ierror)
         endif
      endif
      !
-     if(dbg_stats) then
-        if(icell.ge.1) then
-           if(mc_iphotcurr.gt.mc_ilastphot(icell)) then
-              !$OMP CRITICAL(mc_stats)
-              if(mc_iphotcurr.gt.mc_ilastphot(icell)) then
-                 mc_iphotcount(icell) = mc_iphotcount(icell) + 1
-                 mc_ilastphot(icell)  = mc_iphotcurr
-              endif
-              !$OMP END CRITICAL(mc_stats)
-           endif
-        endif
-     endif
+     if(dbg_stats.and.icell.ge.1) call mc_count_packet(icell)
      !
      prev_x     = rx
      prev_y     = ry

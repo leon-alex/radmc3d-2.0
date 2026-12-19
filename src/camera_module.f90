@@ -5990,7 +5990,7 @@ subroutine camera_make_rect_image(img,tausurf)
            call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                           scatsrc=.true.)
            write(stdo,*) 'Average number of scattering events per photon package = ', &
-                      ieventcounttot/(1.d0*rt_mcparams%nphot_scat)
+                      ieventcounttot/(dble(mc_nrfreq)*rt_mcparams%nphot_scat)
            !
            ! If the Monte Carlo settings are very conservative, then give a warning
            ! that you may want to change this (but at your own risk). 
@@ -9898,7 +9898,7 @@ subroutine camera_make_circ_image()
            call do_monte_carlo_scattering(rt_mcparams,ierror,do_resetseed,&
                                           scatsrc=.true.)
            write(stdo,*) 'Average number of scattering events per photon package = ', &
-                      ieventcounttot/(1.d0*rt_mcparams%nphot_scat)
+                      ieventcounttot/(dble(mc_nrfreq)*rt_mcparams%nphot_scat)
            !
            ! If the Monte Carlo settings are very conservative, then give a warning
            ! that you may want to change this (but at your own risk). 
