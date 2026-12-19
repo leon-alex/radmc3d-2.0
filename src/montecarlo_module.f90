@@ -6288,7 +6288,8 @@ subroutine mc_launch_thermal_photon(params,iqactive,ierror)
         write(stdo,*) 'INTERNAL ERROR: ray_inu.lt.1 or ray_inu.gt.mc_f: rayinu = ',ray_inu
         stop
      endif
-     if((ray_index.lt.1).or.(ray_index.gt.nrcellsmax)) then
+     ! Zero denotes a launch in vacuum, e.g. a star in a spherical cavity.
+     if((ray_index.lt.0).or.(ray_index.gt.nrcellsmax)) then
         write(stdo,*) 'INTERNAL ERROR: index out of range: ray_index = ',ray_index
         stop
      endif
@@ -7384,7 +7385,7 @@ subroutine mc_launch_scat_photon(params,inu,ener,ierror)
   ! Now do some checks...
   !
   if(debug_check_all.eq.1) then
-     if((ray_index.lt.1).or.(ray_index.gt.nrcellsmax)) then
+     if((ray_index.lt.0).or.(ray_index.gt.nrcellsmax)) then
         write(stdo,*) 'INTERNAL ERROR: index out of range: ray_index = ',ray_index
         stop
      endif
@@ -8953,7 +8954,8 @@ subroutine walk_cells_scat(params,taupath,ener,inu,arrived,ispecc,ierror)
   !
   ok = .true.
   do while(ok)
-     if(dbg_chk) then
+     ! The spherical stepper checks containment in (r,theta,phi) itself.
+     if(dbg_chk.and.is_cart) then
         if(icell.ge.1) then
            if(igrid_type.lt.100) then
               if(amr_tree_present) then
@@ -8978,15 +8980,10 @@ subroutine walk_cells_scat(params,taupath,ener,inu,arrived,ispecc,ierror)
                  axi(1,3) = amr_finegrid_xi(amrray_iz_curr,3,0)
                  axi(2,3) = amr_finegrid_xi(amrray_iz_curr+1,3,0)
               endif
-              if(is_cart) then
-                 if((rx.lt.axi(1,1)).or.(rx.gt.axi(2,1)).or. &
-                    (ry.lt.axi(1,2)).or.(ry.gt.axi(2,2)).or. &
-                    (rz.lt.axi(1,3)).or.(rz.gt.axi(2,3))) then
-                    write(stdo,*) 'INTERNAL ERROR: Point outside of cell in montecarlo module'
-                    stop
-                 endif
-              else
-                 write(stdo,*) 'INTERNAL ERROR: Non-Cart coordinates not yet implemented'
+              if((rx.lt.axi(1,1)).or.(rx.gt.axi(2,1)).or. &
+                 (ry.lt.axi(1,2)).or.(ry.gt.axi(2,2)).or. &
+                 (rz.lt.axi(1,3)).or.(rz.gt.axi(2,3))) then
+                 write(stdo,*) 'INTERNAL ERROR: Point outside of cell in montecarlo module'
                  stop
               endif
            else
@@ -9616,9 +9613,9 @@ subroutine walk_cells_optical_depth(params,lenpath,inu,tau)
   !
   do while(.not.arrived)
      !
-     ! Do some safety checks
+     ! The spherical stepper checks containment in (r,theta,phi) itself.
      !
-     if(debug_check_all.eq.1) then
+     if((debug_check_all.eq.1).and.(igrid_coord.lt.100)) then
         if(ray_index.ge.1) then
            if(igrid_type.lt.100) then
               !
@@ -9649,25 +9646,14 @@ subroutine walk_cells_optical_depth(params,lenpath,inu,tau)
                  axi(2,3) = amr_finegrid_xi(amrray_iz_curr+1,3,0)
               endif
               !
-              if(igrid_coord.lt.100) then
-                 !
-                 ! Cartesian coordinates
-                 !
-                 if((ray_cart_x.lt.axi(1,1)).or.(ray_cart_x.gt.axi(2,1)).or. &
-                    (ray_cart_y.lt.axi(1,2)).or.(ray_cart_y.gt.axi(2,2)).or. &
-                    (ray_cart_z.lt.axi(1,3)).or.(ray_cart_z.gt.axi(2,3))) then
-                    write(stdo,*) 'INTERNAL ERROR: Point outside of cell in montecarlo module'
-                    write(stdo,*) ray_cart_x,axi(1,1),axi(2,1)
-                    write(stdo,*) ray_cart_y,axi(1,2),axi(2,2)
-                    write(stdo,*) ray_cart_z,axi(1,3),axi(2,3)
-                    stop
-                 endif
-              else
-                 !
-                 ! These coordiantes not yet active
-                 !
-                 write(stdo,*) 'INTERNAL ERROR: Non-Cart coordinates not yet implemented'
-                 stop 
+              if((ray_cart_x.lt.axi(1,1)).or.(ray_cart_x.gt.axi(2,1)).or. &
+                 (ray_cart_y.lt.axi(1,2)).or.(ray_cart_y.gt.axi(2,2)).or. &
+                 (ray_cart_z.lt.axi(1,3)).or.(ray_cart_z.gt.axi(2,3))) then
+                 write(stdo,*) 'INTERNAL ERROR: Point outside of cell in montecarlo module'
+                 write(stdo,*) ray_cart_x,axi(1,1),axi(2,1)
+                 write(stdo,*) ray_cart_y,axi(1,2),axi(2,2)
+                 write(stdo,*) ray_cart_z,axi(1,3),axi(2,3)
+                 stop
               endif
            else
               !
