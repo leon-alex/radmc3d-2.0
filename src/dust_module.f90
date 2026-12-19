@@ -1909,7 +1909,7 @@ subroutine make_dust_opacity(ispec,agrain,algstring)
   !
   ! Check if the optical constants have already been loaded
   !
-  if((.not.associated(dust_kappa_arrays(ispec)%n)).or.(.not.associated(dust_kappa_arrays(ispec)%n))) then
+  if((.not.associated(dust_kappa_arrays(ispec)%n)).or.(.not.associated(dust_kappa_arrays(ispec)%k))) then
      write(stdo,*) 'ERROR in dust_module: Wanting to compute opacity using Mie/CDE, but optical'
      write(stdo,*) '      constants are not loaded yet.'
      stop
@@ -1999,7 +1999,7 @@ subroutine make_dust_opacity(ispec,agrain,algstring)
         call q_mie(dust_kappa_arrays(ispec)%n(ilam),dust_kappa_arrays(ispec)%k(ilam), &
                    lambda,agrain*1d4,ttt,qe,qs,qa,ge)
         dust_kappa_arrays(ispec)%kappa_a(ilam) = qa * geokappa
-        dust_kappa_arrays(ispec)%kappa_a(ilam) = qs * geokappa
+        dust_kappa_arrays(ispec)%kappa_s(ilam) = qs * geokappa
         !
         ! Now the Henyey-Greenstein g-factor
         !
@@ -2056,6 +2056,15 @@ subroutine make_dust_opacity(ispec,agrain,algstring)
   if(flag) then
      write(stdo,*) 'WARNING: Found zero absorption opacity or negative scattering opacity. Fixed it.'
   endif
+  !
+  ! Use the same model-grid interpolation and extrapolation as tabulated opacities.
+  !
+  associate(op => dust_kappa_arrays(ispec))
+     call remap_function(nlam,op%freq,op%kappa_a,freq_nr,freq_nu,dust_kappa_abs(:,ispec),0,2,1,ierr)
+     call remap_function(nlam,op%freq,op%kappa_s,freq_nr,freq_nu,dust_kappa_scat(:,ispec),0,2,1,ierr)
+     call remap_function(nlam,op%freq,op%gfactor,freq_nr,freq_nu,dust_gfactor(:,ispec),0,1,1,ierr)
+  end associate
+  dust_kappa_abs(:,ispec) = max(dust_kappa_abs(:,ispec),1.d-90)
 !  !
 !  ! Write a ".used" output file
 !  !
@@ -2501,6 +2510,11 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
   COMPLEX*16 E,RM,Y,ZN,ZN1,ZN2,C,A,B,AO,RRAT,A1,ANM1,BNM1,INV_Y,INV_RM
   COMPLEX*16, ALLOCATABLE :: AN(:)
   DOUBLE PRECISION INV_X
+  ! No refractive contrast with vacuum, so no scattered power to normalize.
+  IF(E1.EQ.1.D0.AND.E2.EQ.0.D0) THEN
+     QEX=0.D0; QSC=0.D0; QAB=0.D0; G=0.D0
+     RETURN
+  END IF
   X=6.2831853*RAD/LAM
   E=DCMPLX(E1,-E2)
   E=E**2.
@@ -2511,7 +2525,7 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
      ! SCATTERING WAS NOT CORRECT.
      !
      C=(E-1.)/(E+2.)
-     QSC=(X**4/.375)*DBLE(C**2)
+     QSC=(X**4/.375)*ABS(C)**2
      A=DIMAG(-4.*C)
      B=DIMAG(-C*(E*E+27.*E+38.)/(2.*E+3.)/3.75)
      QAB=X*(A+X*X*B)
@@ -2615,7 +2629,6 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
      QAB=F*(SUME-SUMS)
      G=2.0*F*(SUMG1+SUMG2)/QSC
      DEALLOCATE(AN)
-     RETURN
   else
      !
      ! Geometrical optics for big spheres
@@ -2624,7 +2637,13 @@ SUBROUTINE Q_MIE(E1,E2,LAM,RAD,T,QEX,QSC,QAB,G)
      qex =2.0d0
      g=9.23d-01   !approx true for D&L silicate.......
      qsc=ans
+     qab=qex-qsc
   end if
+  ! A lossless material scatters all the extinguished power.
+  if(e2.eq.0.d0) then
+     qab=0.d0
+     qsc=qex
+  endif
   return
 END SUBROUTINE Q_MIE
 
