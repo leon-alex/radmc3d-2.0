@@ -2113,15 +2113,15 @@ function find_dust_kappa_interpol(freq,ispec,temp,iabs,iscat,igfact)
         ! will try nevertheless with the global array.
         !
         nfr  = dust_kappa_arrays(ispec)%nrfreq
-        if((freq-dust_kappa_arrays(ispec)%freq(nfr))*                   &
+        if((nfr.gt.1).and.(freq-dust_kappa_arrays(ispec)%freq(nfr))*    &
            (freq-dust_kappa_arrays(ispec)%freq(1)).le.0.d0) then
            !
            ! Yes, the freq lies within the boundaries.
            !
            call hunt(dust_kappa_arrays(ispec)%freq,                     &
                      dust_kappa_arrays(ispec)%nrfreq,freq,inu)
-           if(inu.eq.nfr) inu = nfr - 1
-           if((inu.lt.1).or.(inu.ge.dust_kappa_arrays(ispec)%nrfreq)) stop 8201
+           ! At an exact endpoint hunt can return 0 or nfr, depending on grid order.
+           inu = max(1,min(inu,nfr-1))
            eps = (freq-dust_kappa_arrays(ispec)%freq(inu)) /            &
                  (dust_kappa_arrays(ispec)%freq(inu+1)-                 &
                   dust_kappa_arrays(ispec)%freq(inu))

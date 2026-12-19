@@ -363,7 +363,11 @@ subroutine sources_init(nrfreq,frequencies,secondorder,doppcatch)
      do itempl=1,stellarsrc_nrtemplates
         do inu=1,sources_nrfreq
            call hunt(freq_nu,freq_nr,sources_frequencies(inu),iinu)
-           if((iinu.lt.1).or.(iinu.ge.freq_nr)) then
+           if(sources_frequencies(inu).eq.freq_nu(1)) then
+              sources_stellarsrc_templates(inu,itempl) = stellarsrc_templates(1,itempl)
+           elseif(sources_frequencies(inu).eq.freq_nu(freq_nr)) then
+              sources_stellarsrc_templates(inu,itempl) = stellarsrc_templates(freq_nr,itempl)
+           elseif((iinu.lt.1).or.(iinu.ge.freq_nr)) then
               sources_stellarsrc_templates(inu,itempl) = 0.d0
            else
               eps = ( sources_frequencies(inu) - freq_nu(iinu) ) / &
