@@ -1,5 +1,4 @@
-#SRC = .
-SRC = /Users/cornelisdullemond/science/prog/radmc-3d/version_0.41/src
+SRC = ../../src
 
 # Optimize
 OPTIM = -O2 -fopenmp
@@ -48,7 +47,7 @@ OBJ            = main.o rtglobal_module.o montecarlo_module.o dust_module.o \
                  stars_module.o amr_module.o amrray_module.o                \
 	         constants_module.o camera_module.o lines_module.o          \
 	         namelist_module.o userdef_module.o gascontinuum_module.o   \
-	         polarization_module.o sources_module.o
+	         polarization_module.o sources_module.o avx2_kernels.o
 GMODULES       = rtglobal_module.o mathroutines_module.o amr_module.o       \
 	         namelist_module.o constants_module.o
 HMODULES       = $(GMODULES) polarization_module.o
@@ -66,6 +65,9 @@ MODULES        = $(TMODULES) camera_module.o
 
 
 all:	            radmc3d
+
+avx2_kernels.o:     $(SRC)/avx2_kernels.c Makefile
+	            $(CC) -c $(OPTIM) $(CFLAGS) $< -o $@
 
 radmc3d:            $(OBJ) Makefile
 	            $(FF) $(LFLAGS) $(OBJ) $(LIBS) -o $@ 

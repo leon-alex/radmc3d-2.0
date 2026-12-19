@@ -1,7 +1,7 @@
 /*
  * Hand-scheduled IEEE-754 exact AVX2+FMA numerical kernels for RADMC-3D.
  * Preserves exact double-precision arithmetic (no -ffast-math, no precision
- * reduction) with portable scalar fallbacks when __AVX2__ is not defined.
+ * reduction) with portable scalar fallbacks when AVX2 or FMA is unavailable.
  */
 
 #ifdef __linux__
@@ -19,9 +19,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __AVX2__
+#if defined(__AVX2__) && defined(__FMA__)
+#define RADMC_AVX2 1
 #include <immintrin.h>
+#else
+#define RADMC_AVX2 0
 #endif
+
+/* The four-ray walkers have no scalar implementation in C. */
+int radmc_has_avx2_walkers(void) { return RADMC_AVX2; }
 
 /*
  * Column-major row-equilibrated LU factorization with partial pivoting:
@@ -64,7 +70,7 @@ int radmc_ludcmp_avx2(double * __restrict a,
     }
 
     /* Row equilibration: vv[i] = max_j |a(i,j)| */
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d sign_mask = _mm256_set1_pd(-0.0);
     {
         int i = 0;
@@ -132,7 +138,7 @@ int radmc_ludcmp_avx2(double * __restrict a,
             int imax = k;
             double aamax = vv[k] * fabs(ck[k]);
             int ii_piv = k + 1;
-#ifdef __AVX2__
+#if RADMC_AVX2
             __m256d vmax_p = _mm256_set1_pd(aamax);
             for (; ii_piv <= n - 4; ii_piv += 4) {
                 __m256d d4 = _mm256_mul_pd(_mm256_loadu_pd(vv + ii_piv),
@@ -173,7 +179,7 @@ int radmc_ludcmp_avx2(double * __restrict a,
 
             if (k + 1 < n) {
                 const double inv_piv = 1.0 / ck[k];
-#ifdef __AVX2__
+#if RADMC_AVX2
                 const __m256d vinv = _mm256_set1_pd(inv_piv);
                 int i = k + 1;
                 for (; i <= n - 4; i += 4) {
@@ -188,7 +194,7 @@ int radmc_ludcmp_avx2(double * __restrict a,
                     double *cj = a + (size_t)j * (size_t)np;
                     const double akj = cj[k];
                     if (akj != 0.0) {
-#ifdef __AVX2__
+#if RADMC_AVX2
                         const __m256d vakj = _mm256_set1_pd(akj);
                         int ii = k + 1;
                         for (; ii <= n - 4; ii += 4) {
@@ -217,7 +223,7 @@ int radmc_ludcmp_avx2(double * __restrict a,
             const double l30 = p0[kb + 3], l31 = p1[kb + 3], l32 = p2[kb + 3];
 
             int j = ke;
-#ifdef __AVX2__
+#if RADMC_AVX2
             if (n4_aligned) {
                 /* Zero-spill 8x2 (4 independent FMA chains) + 4x2 epilogue-free AVX2+FMA trailing GEMM */
                 for (; j <= n - 2; j += 2) {
@@ -407,7 +413,7 @@ void radmc_lubksb_avx2(const double * __restrict a,
         b[j + 3] = b3;
 
         int i = j + 4;
-#ifdef __AVX2__
+#if RADMC_AVX2
         const __m256d vb0 = _mm256_set1_pd(b0);
         const __m256d vb1 = _mm256_set1_pd(b1);
         const __m256d vb2 = _mm256_set1_pd(b2);
@@ -443,7 +449,7 @@ void radmc_lubksb_avx2(const double * __restrict a,
         const double *c2 = a + (size_t)(j - 2) * (size_t)np;
         const double *c3 = a + (size_t)(j - 3) * (size_t)np;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
         __m256d vdiag = _mm256_set_pd(c3[j - 3], c2[j - 2], c1[j - 1], c0[j]);
         __m256d vinv  = _mm256_div_pd(_mm256_set1_pd(1.0), vdiag);
         double invd[4];
@@ -467,7 +473,7 @@ void radmc_lubksb_avx2(const double * __restrict a,
 
         const int imax = j - 3;
         int i = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
         const __m256d vb0 = _mm256_set1_pd(b0);
         const __m256d vb1 = _mm256_set1_pd(b1);
         const __m256d vb2 = _mm256_set1_pd(b2);
@@ -556,7 +562,7 @@ static inline void pol2d_collinear_lane(
     *s2o_out = 2.0 * sa * ca;
 }
 
-#ifdef __AVX2__
+#if RADMC_AVX2
 static inline void pol2d_passb_pol_zc4(
     int nb, int nmu_m2, int add_mode, int single_step,
     double E0,
@@ -809,7 +815,7 @@ void radmc_pol2d_accum_avx2(
     const double *so = col_vecs + 9;
     const double *to = col_vecs + 12;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     enum { BMAX = 128 };
     double mu_b[BMAX], invs_b[BMAX], c2o_b[BMAX], s2o_b[BMAX], qin_b[BMAX], uin_b[BMAX];
     int ibin_b[BMAX];
@@ -1063,7 +1069,7 @@ int radmc_mc_walk4_spher2d_avx2(
     const double margin_small = 5.0e-12;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d vone  = _mm256_set1_pd(1.0);
     const __m256d vtwo  = _mm256_set1_pd(2.0);
@@ -1601,7 +1607,7 @@ int radmc_mc_walk4_cart_amr_avx2(
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d v1e99 = _mm256_set1_pd(1.0e99);
 
@@ -1883,7 +1889,7 @@ int radmc_mc_walk4_cart_reg_avx2(
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d v1e99 = _mm256_set1_pd(1.0e99);
     const int nxy = nx * ny;
@@ -2156,7 +2162,7 @@ int radmc_mc_walk4_cart_reg_avx2(
  * Max error < 0.7 ULP across [0, 708], exact 1.0 at x=0, exact 0.0 for x>=708.39.
  * Zero function call overhead, zero register spills.
  * ============================================================================ */
-#ifdef __AVX2__
+#if RADMC_AVX2
 static inline __m256d exp_neg_avx2_pd(__m256d x)
 {
     const __m256d vzero    = _mm256_setzero_pd();
@@ -2336,7 +2342,7 @@ static inline void rt2nd_fused2v_core_avx2(
     double * __restrict intens)
 {
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vw1   = _mm256_set1_pd(w1);
     const __m256d vw2   = _mm256_set1_pd(w2);
     const __m256d vhds  = _mm256_set1_pd(half_ds);
@@ -2504,7 +2510,7 @@ static inline void rt2nd_fused4v_core_avx2(
     double * __restrict intens)
 {
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vw1   = _mm256_set1_pd(w1);
     const __m256d vw2   = _mm256_set1_pd(w2);
     const __m256d vw3   = _mm256_set1_pd(w3);
@@ -2688,7 +2694,7 @@ static inline void rt1st_cached_core_avx2(
     double * __restrict intens)
 {
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vds   = _mm256_set1_pd(ds);
     const __m256d vone  = _mm256_set1_pd(1.0);
     const __m256d vhalf = _mm256_set1_pd(0.5);
@@ -2819,7 +2825,7 @@ void radmc_rt1st_cached_avx2(
  *   3. radmc_cam_trace4_cart_amr_avx2 (flat Cartesian AMR octree: amr_img1)
  * ============================================================================ */
 
-#ifdef __AVX2__
+#if RADMC_AVX2
 static inline __m256d mask4_from_bits(int mask)
 {
     return _mm256_castsi256_pd(_mm256_set_epi64x(
@@ -2949,7 +2955,7 @@ int radmc_cam_trace4_spher2d_avx2(
     int * __restrict status_out)
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const double margin_small = 5.0e-12;
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vone   = _mm256_set1_pd(1.0);
@@ -3441,7 +3447,7 @@ int radmc_cam_trace4_cart_reg_avx2(
     int * __restrict status_out)
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     int amask = active_mask & 15;
     if (amask == 0) return 0;
 
@@ -3673,7 +3679,7 @@ int radmc_cam_trace4_cart_amr_avx2(
     int * __restrict status_out)
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     int amask = active_mask & 15;
     if (amask == 0) return 0;
 
@@ -4254,7 +4260,7 @@ int radmc_mc_walk4_spher3d_avx2(
     const double small_val    = 1.0e-12;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vone   = _mm256_set1_pd(1.0);
     const __m256d vtwo   = _mm256_set1_pd(2.0);
@@ -4788,7 +4794,7 @@ void radmc_pol2d_accum_fast_avx2(
 
         const double c1 = is_pol ? d1 : (d1 * E0);
         const double c2 = is_pol ? d2 : (d2 * E0);
-#ifdef __AVX2__
+#if RADMC_AVX2
         const __m256d vc1 = _mm256_set1_pd(c1);
         const __m256d vc2 = _mm256_set1_pd(c2);
         for (int j = j_min; j <= j_max; ++j) {
@@ -4815,7 +4821,7 @@ void radmc_pol2d_accum_fast_avx2(
     }
 
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vp1    = _mm256_set1_pd(1.0);
     const __m256d vm1    = _mm256_set1_pd(-1.0);
@@ -5107,7 +5113,7 @@ void radmc_pol2d_accum_fast_avx2(
  * Supports scattering_mode = 1 (nst=1), 4 (nst=4), and 5 (nst=4, full Stokes)
  * with nrdirs == 1, nspec <= 2, thread-private tbuf, and precomputed cell_cache.
  * ============================================================================ */
-#ifdef __AVX2__
+#if RADMC_AVX2
 static inline void scat4_compute_attenuation(
     __m256d vdtauabs, __m256d *vxpt_out, __m256d *vxxt_out)
 {
@@ -5213,7 +5219,7 @@ int radmc_mc_scat4_spher3d_avx2(
     const double small_val    = 1.0e-12;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vone   = _mm256_set1_pd(1.0);
     const __m256d vtwo   = _mm256_set1_pd(2.0);
@@ -5716,7 +5722,7 @@ int radmc_mc_scat4_spher2d_avx2(
     const double margin_small = 5.0e-12;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d vone  = _mm256_set1_pd(1.0);
     const __m256d vtwo  = _mm256_set1_pd(2.0);
@@ -6124,7 +6130,7 @@ int radmc_mc_scat4_cart_reg_avx2(
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d v1e99 = _mm256_set1_pd(1.0e99);
     const int nxy = nx * ny;
@@ -6423,7 +6429,7 @@ int radmc_mc_scat4_cart_amr_avx2(
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero = _mm256_setzero_pd();
     const __m256d v1e99 = _mm256_set1_pd(1.0e99);
 
@@ -6717,7 +6723,7 @@ int radmc_cam_trace4_spher3d_avx2(
     const double small_val    = 1.0e-12;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vone   = _mm256_set1_pd(1.0);
     const __m256d vtwo   = _mm256_set1_pd(2.0);
@@ -7200,7 +7206,7 @@ int radmc_cam_trace4_2nd_spher2d_avx2(
     const double pihalf       = 1.57079632679489661923132169163975144;
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vzero  = _mm256_setzero_pd();
     const __m256d vone   = _mm256_set1_pd(1.0);
     const __m256d vhalf  = _mm256_set1_pd(0.5);
@@ -7646,7 +7652,7 @@ int radmc_cam_trace4_2nd_cart_amr_avx2(
 {
     status_out[0] = 0; status_out[1] = 0; status_out[2] = 0; status_out[3] = 0;
 
-#ifdef __AVX2__
+#if RADMC_AVX2
     int amask = active_mask & 15;
     if (amask == 0) return 0;
 
@@ -8439,7 +8445,7 @@ void radmc_lines_gauss_accum_avx2(
     double * __restrict jnu_m)
 {
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vnu0   = _mm256_set1_pd(nu0);
     const __m256d vshift = _mm256_set1_pd(nu0_shift);
     const __m256d valpha = _mm256_set1_pd(alpha);
@@ -8532,7 +8538,7 @@ void radmc_rt2nd_doppcatch_nojump_avx2(
     double * __restrict intens)
 {
     int k = 0;
-#ifdef __AVX2__
+#if RADMC_AVX2
     const __m256d vhds  = _mm256_set1_pd(half_ds);
     const __m256d vone  = _mm256_set1_pd(1.0);
     const __m256d v1e_9 = _mm256_set1_pd(1.0e-9);
@@ -8609,7 +8615,7 @@ void radmc_rt2nd_doppcatch_nojump_avx2(
  * bit in the returned fallback_mask for exact scalar Fortran fallback.
  * ============================================================================ */
 
-#ifdef __AVX2__
+#if RADMC_AVX2
 static inline int mmat_solve4_avx2(int m, double * __restrict A,
                                    double * __restrict rhs,
                                    double * __restrict invd,
@@ -8760,7 +8766,7 @@ int radmc_lvg_solve4_avx2(
     int * __restrict maser4_out,
     double * __restrict pop4_out)
 {
-#ifdef __AVX2__
+#if RADMC_AVX2
     if (nlev < 2 || nlev > 64 || nlin < 0 || nlin > 256 || npartner < 1 || npartner > 8) {
         return active_mask & 15;
     }

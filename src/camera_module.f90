@@ -14,6 +14,10 @@ module camera_module
   use constants_module
 
   interface
+     integer(c_int) function radmc_has_avx2_walkers() bind(C)
+        import :: c_int
+     end function radmc_has_avx2_walkers
+
      subroutine radmc_rt2nd_fused2v_avx2( &
           nf, interp_jnu, half_ds, dtau_max_seg, w1, w2, &
           vsnu1, vsnu2, vanu1, vanu2, &
@@ -6520,7 +6524,7 @@ subroutine camera_make_rect_image(img,tausurf)
           ! Check 4-ray AVX2 single-wavelength cached / 2nd-order pixel-packet eligibility
           !
           cam4_mode = 0
-          if((nf_t.eq.1) .and. (camera_tracemode.eq.1) .and.                                      &
+          if((nf_t.eq.1) .and. (camera_tracemode.eq.1) .and. (radmc_has_avx2_walkers().ne.0) .and. &
              (.not.star_sphere) .and. (.not.camera_diagnostics_subpix) .and.                      &
              (.not.allocated(amrray_spheres_r)) .and. (.not.allocated(amrray_spheres_sphidx)) .and. &
              (.not.amrray_selfcheck) .and. (igrid_type.lt.100) .and. (incl_thermbc.eq.0) .and.    &
@@ -7171,7 +7175,8 @@ subroutine camera_make_rect_image(img,tausurf)
           call sources_build_cell_cache(it0,it1,.false.,camera_tracemode)
           !
           cam4_mode = 0
-          if((nf_t.eq.1) .and. sources_cache_active .and. (sources_cache_inu0.eq.it0) .and. &
+          if((nf_t.eq.1) .and. (radmc_has_avx2_walkers().ne.0) .and. sources_cache_active .and. &
+             (sources_cache_inu0.eq.it0) .and. &
              (sources_cache_inu1.eq.it1) .and. (.not.camera_secondorder) .and.              &
              (.not.star_sphere) .and. (.not.camera_diagnostics_subpix) .and.                &
              (.not.allocated(amrray_spheres_r)) .and. (.not.allocated(amrray_spheres_sphidx)) .and. &
