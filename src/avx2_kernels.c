@@ -2287,7 +2287,8 @@ static inline __m256d rt2nd_step4_general(__m256d inten, __m256d ap, __m256d ac,
                                           __m256d vhalf_ds, int use_jnu)
 {
     const __m256d dtau = _mm256_mul_pd(_mm256_add_pd(ap, ac), vhalf_ds);
-    const int m_gt1e3  = _mm256_movemask_pd(_mm256_cmp_pd(dtau, _mm256_set1_pd(1.0e-3), _CMP_GT_OQ));
+    const __m256d m3 = _mm256_cmp_pd(dtau, _mm256_set1_pd(1.0e-3), _CMP_GT_OQ);
+    const int m_gt1e3 = _mm256_movemask_pd(m3);
     if (m_gt1e3 == 0) {
         const int m_gt1e6 = _mm256_movemask_pd(_mm256_cmp_pd(dtau, _mm256_set1_pd(1.0e-6), _CMP_GT_OQ));
         if (m_gt1e6 == 0) {
@@ -2308,20 +2309,21 @@ static inline __m256d rt2nd_step4_general(__m256d inten, __m256d ap, __m256d ac,
         const __m256d ax = _mm256_sub_pd(vone, bx);
         return _mm256_min_pd(_mm256_fmadd_pd(ax, sp, _mm256_mul_pd(bx, sc)), tmax);
     }
-    const __m256d vhalf = _mm256_set1_pd(0.5);
-    const __m256d m6    = _mm256_cmp_pd(dtau, _mm256_set1_pd(1.0e-6), _CMP_GT_OQ);
-    const __m256d m9    = _mm256_cmp_pd(dtau, _mm256_set1_pd(1.0e-9), _CMP_GT_OQ);
-    const __m256d xp_e  = exp_neg_avx2_pd(dtau);
-    const __m256d e0    = _mm256_sub_pd(vone, xp_e);
+    const __m256d xp    = exp_neg_avx2_pd(dtau);
+    const __m256d e0    = _mm256_sub_pd(vone, xp);
     const __m256d e1    = _mm256_sub_pd(dtau, e0);
     const __m256d dsafe = _mm256_max_pd(dtau, _mm256_set1_pd(1.0e-30));
-    const __m256d hdt   = _mm256_mul_pd(vhalf, dtau);
-    const __m256d bx    = _mm256_blendv_pd(hdt, _mm256_div_pd(e1, dsafe), m6);
-    const __m256d ax    = _mm256_blendv_pd(hdt, _mm256_sub_pd(e0, bx), m6);
-    const __m256d xp    = _mm256_blendv_pd(_mm256_sub_pd(vone, dtau), xp_e, m6);
-    const __m256d q_ab  = _mm256_fmadd_pd(ax, sp, _mm256_mul_pd(bx, sc));
-    const __m256d qdr   = _mm256_min_pd(_mm256_blendv_pd(tmax, q_ab, m9), tmax);
-    return _mm256_fmadd_pd(xp, inten, qdr);
+    const __m256d bx    = _mm256_div_pd(e1, dsafe);
+    const __m256d ax    = _mm256_sub_pd(e0, bx);
+    const __m256d qdr   = _mm256_min_pd(_mm256_fmadd_pd(ax, sp, _mm256_mul_pd(bx, sc)), tmax);
+    const __m256d result = _mm256_fmadd_pd(xp, inten, qdr);
+    if (m_gt1e3 == 15) return result;
+
+    /* Avoid cancellation in dtau - (1 - exp(-dtau)) for each thin lane.
+       Mask thick lanes out of the polynomial to avoid overflow. */
+    const __m256d thin = rt2nd_step4_taylor(inten, ap, ac, sp, sc, jp, jc,
+                                            _mm256_andnot_pd(m3, vhalf_ds), use_jnu);
+    return _mm256_blendv_pd(thin, result, m3);
 }
 #endif
 
@@ -2332,12 +2334,17 @@ static inline double rt2nd_step1_scalar(double inten, double ap, double ac,
     const double dtau = (ap + ac) * half_ds;
     const double tmax = (use_jnu ? (jp + jc) : (ap * sp + ac * sc)) * half_ds;
     double ax, bx, xp;
-    if (dtau > 1.0e-6) {
+    if (dtau > 1.0e-3) {
         xp = (dtau > 709.0) ? 0.0 : exp(-dtau);
         const double e0 = 1.0 - xp;
         const double e1 = dtau - e0;
         bx = e1 / dtau;
         ax = e0 - bx;
+    } else if (dtau > 1.0e-6) {
+        /* Match rt2nd_step4_taylor on builds without the SIMD kernels. */
+        bx = dtau * (0.5 - dtau*(1./6 - dtau*(1./24 - dtau*(1./120 - dtau*(1./720)))));
+        ax = dtau * (0.5 - dtau*(1./3 - dtau*(1./8  - dtau*(1./30  - dtau*(1./144)))));
+        xp = 1.0 - (ax + bx);
     } else {
         ax = 0.5 * dtau;
         bx = 0.5 * dtau;

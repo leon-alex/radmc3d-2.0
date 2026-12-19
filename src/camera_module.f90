@@ -574,6 +574,7 @@ module camera_module
      double precision, allocatable :: val(:,:,:)
      logical, allocatable :: split(:)
   end type cam_ref_level_t
+  private :: camera_rt2_weights
   !
 contains
 
@@ -1014,6 +1015,30 @@ subroutine camera_prep_ray_constants()
   cam_ray_precomp_valid = .true.
 end subroutine camera_prep_ray_constants
 
+! Weights of the two source values and the incident intensity. Use the same
+! small-depth expansion per channel as rt2nd_step4_taylor in the C kernels.
+pure subroutine camera_rt2_weights(dtau,ax,bx,xp)
+  implicit none
+  double precision, intent(in) :: dtau
+  double precision, intent(out) :: ax,bx,xp
+  double precision :: e0
+  if(dtau.le.1.d-6) then
+     ax = 0.5d0 * dtau
+     bx = ax
+     xp = 1.d0 - dtau
+  elseif(dtau.le.1.d-3) then
+     bx = dtau * (0.5d0 - dtau*(1.d0/6 - dtau*(1.d0/24 - dtau*(1.d0/120 - dtau*(1.d0/720)))))
+     ax = dtau * (0.5d0 - dtau*(1.d0/3 - dtau*(1.d0/8  - dtau*(1.d0/30  - dtau*(1.d0/144)))))
+     xp = 1.d0 - (ax + bx)
+  else
+     xp = 0.d0
+     if(dtau.le.710.d0) xp = exp(-dtau)
+     e0 = 1.d0 - xp
+     bx = (dtau - e0) / dtau
+     ax = e0 - bx
+  endif
+end subroutine camera_rt2_weights
+
 
 !-------------------------------------------------------------------------
 !   4-RAY AVX2 CACHED SINGLE-WAVELENGTH PIXEL-PACKET RAY-TRACER
@@ -1040,7 +1065,7 @@ subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_
   double precision :: dotp_l, bx_l, by_l, bz_l, rin2, cav_dx, dx_base_l
   double precision :: xp, ex_v, ex1_v, dtau1, dummy2, epstau, px_old, py_old, pz_old
   double precision :: xbk, ybk, zbk, spy, spz, snu_v(4), anu_v, ac_s, sc_s, jc_s
-  double precision :: half_ds_s, tmax_s, e0_s, e1_s, ax_s, bx_s, qdr_s
+  double precision :: half_ds_s, tmax_s, ax_s, bx_s, qdr_s
   logical :: arr_v, is_sph_m
   type(amr_branch), pointer :: a_ptr
   !
@@ -1557,13 +1582,7 @@ subroutine camera_trace4_quad_cached(cam4_mode, nst_in, px4, py4, rt_mode, need_
                  else
                     tmax_s = (anu_p4(k)*snu_p4(k) + ac_s*sc_s) * half_ds_s
                  endif
-                 if(dtau1.gt.1.d-6) then
-                    if(dtau1.gt.709.d0) then; xp = 0.d0; else; xp = exp(-dtau1); endif
-                    e0_s = 1.d0 - xp; e1_s = dtau1 - e0_s
-                    bx_s = e1_s / dtau1; ax_s = e0_s - bx_s
-                 else
-                    ax_s = 0.5d0 * dtau1; bx_s = 0.5d0 * dtau1; xp = 1.d0 - dtau1
-                 endif
+                 call camera_rt2_weights(dtau1,ax_s,bx_s,xp)
                  if(dtau1.gt.1.d-9) then
                     qdr_s = ax_s * snu_p4(k) + bx_s * sc_s
                  else
@@ -2194,7 +2213,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
   doubleprecision :: anu_curr,snu_curr(1:4),jnu_curr(1:4)
   doubleprecision :: ln_anu_prev,ln_jnu_prev,ln_anu_curr,ln_jnu_curr
   doubleprecision :: lorentz_prev,lorentz_end
-  doubleprecision :: dtau1,e0,e1,ax,bx,proj,dnu_j,nu_lo,nu_hi
+  doubleprecision :: dtau1,ax,bx,proj,dnu_j,nu_lo,nu_hi
   doubleprecision :: nstp,nu,nu0,nu0_prev,nu0_curr
   doubleprecision :: ap,jp(1:4),sp(1:4),ac,jc(1:4),sc(1:4),theomax(1:4),qdr(1:4)
   doubleprecision :: duc,eps,eps1,eps0,temp,resol,margin
@@ -3284,12 +3303,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              sc(1:4) = jc(1:4) / (ac + 1.d-99)
                              dtau1   = (ap + ac) * half_ds
                              theomax(1:4) = (jp(1:4) + jc(1:4)) * half_ds
-                             if(dtau1.gt.1.d-6) then
-                                xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
-                                bx = e1 / dtau1; ax = e0 - bx
-                             else
-                                ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
-                             endif
+                             call camera_rt2_weights(dtau1,ax,bx,xp)
                              if(dtau1.gt.1e-9) then
                                 qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
                              else
@@ -3321,12 +3335,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              jp(1) = jnu_m(k_m,1,ip_m) + ln_jnu_m(k_m,ip_m)
                              jc(1) = jnu_m(k_m,1,ic_m) + ln_jnu_m(k_m,ic_m)
                              dtau1 = (ap + ac) * half_ds
-                             if(dtau1.gt.1.d-6) then
-                                xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
-                                bx = e1 / dtau1; ax = e0 - bx
-                             else
-                                ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
-                             endif
+                             call camera_rt2_weights(dtau1,ax,bx,xp)
                              if(camera_stokesvector) then
                                 jp(2:4) = jnu_m(k_m,2:4,ip_m); jc(2:4) = jnu_m(k_m,2:4,ic_m)
                                 sp(1:4) = jp(1:4)/(ap+1.d-99); sc(1:4) = jc(1:4)/(ac+1.d-99)
@@ -3387,12 +3396,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                    sc(1)   = jc(1)/(ac+1.d-99)
                                 endif
                                 dtau1 = (ap + ac) * half_ds / nsteps
-                                if(dtau1.gt.1.d-6) then
-                                   xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
-                                   bx = e1 / dtau1; ax = e0 - bx
-                                else
-                                   ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
-                                endif
+                                call camera_rt2_weights(dtau1,ax,bx,xp)
                                 if(camera_stokesvector) then
                                    theomax(1:4) = (jp(1:4) + jc(1:4)) * half_ds / nsteps
                                    if(dtau1.gt.1e-9) then
@@ -3538,7 +3542,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                    intensity(inu,1) = qdr_s
                                 enddo
                              else
-                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
+                                !$OMP SIMD PRIVATE(k_m,inu,ap_s,ac_s,sp_s,sc_s,dtau1,tmax_s,xp,bx,ax,qdr_s)
                                 do k_m=k0_m,k1_m
                                    inu    = inu0 + k_m - 1
                                    ap_s   = anu_m(k_m,ip_m)
@@ -3547,12 +3551,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                                    sc_s   = snu_m(k_m,1,ic_m)
                                    dtau1  = (ap_s + ac_s) * half_ds
                                    tmax_s = (ap_s*sp_s + ac_s*sc_s) * half_ds
-                                   xp     = exp(-min(dtau1, 709.d0))
-                                   e0     = 1.d0 - xp
-                                   e1     = dtau1 - e0
-                                   bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                                   ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                                   xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
+                                   call camera_rt2_weights(dtau1,ax,bx,xp)
                                    qdr_s  = merge(ax*sp_s + bx*sc_s, tmax_s, dtau1.gt.1.d-9)
                                    qdr_s  = min(qdr_s, tmax_s)
                                    intensity(inu,1) = xp * intensity(inu,1) + qdr_s
@@ -3560,17 +3559,12 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              endif
                           enddo
                        else
-                          !$OMP SIMD PRIVATE(k_m,inu,dtau1,tmax_s,xp,e0,e1,bx,ax,qdr_s)
+                          !$OMP SIMD PRIVATE(k_m,inu,dtau1,tmax_s,xp,bx,ax,qdr_s)
                           do k_m=1,nf_c
                              inu    = inu0 + k_m - 1
                              dtau1  = (anu_m(k_m,ip_m) + anu_m(k_m,ic_m)) * half_ds
                              tmax_s = (jnu_m(k_m,1,ip_m) + jnu_m(k_m,1,ic_m)) * half_ds
-                             xp     = exp(-min(dtau1, 709.d0))
-                             e0     = 1.d0 - xp
-                             e1     = dtau1 - e0
-                             bx     = merge(e1 / max(dtau1, 1.d-30), 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                             ax     = merge(e0 - bx,                 0.5d0 * dtau1, dtau1.gt.1.d-6)
-                             xp     = merge(xp,                      1.d0 - dtau1,  dtau1.gt.1.d-6)
+                             call camera_rt2_weights(dtau1,ax,bx,xp)
                              qdr_s  = merge(ax*snu_m(k_m,1,ip_m) + bx*snu_m(k_m,1,ic_m), tmax_s, dtau1.gt.1.d-9)
                              qdr_s  = min(qdr_s, tmax_s)
                              intensity(inu,1) = xp * intensity(inu,1) + qdr_s
@@ -3581,12 +3575,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                           inu          = inu0 + k_m - 1
                           dtau1        = (anu_m(k_m,ip_m) + anu_m(k_m,ic_m)) * half_ds
                           theomax(1:4) = (jnu_m(k_m,1:4,ip_m) + jnu_m(k_m,1:4,ic_m)) * half_ds
-                          if(dtau1.gt.1.d-6) then
-                             xp = exp(-dtau1); e0 = 1.d0 - xp; e1 = dtau1 - e0
-                             bx = e1 / dtau1; ax = e0 - bx
-                          else
-                             ax = 0.5d0*dtau1; bx = 0.5d0*dtau1; xp = 1.d0 - dtau1
-                          endif
+                          call camera_rt2_weights(dtau1,ax,bx,xp)
                           if(dtau1.gt.1e-9) then
                              qdr(1:4) = ax * snu_m(k_m,1:4,ip_m) + bx * snu_m(k_m,1:4,ic_m)
                           else
@@ -3936,17 +3925,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                           else
                              theomax(1)   = 0.5d0 * ( jp(1) + jc(1) ) * ray_ds
                           endif
-                          if(dtau1.gt.1.d-6) then
-                             xp = exp(-dtau1)
-                             e0 = 1.d0 - xp
-                             e1 = dtau1 - e0
-                             bx = e1 / dtau1
-                             ax = e0 - bx
-                          else
-                             ax = 0.5d0 * dtau1
-                             bx = 0.5d0 * dtau1
-                             xp = 1.d0 - dtau1 
-                          endif
+                          call camera_rt2_weights(dtau1,ax,bx,xp)
                           if(camera_stokesvector) then
                              if(dtau1.gt.1e-9) then
                                 qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
@@ -4169,17 +4148,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                              else
                                 theomax(1)   = 0.5d0 * ( jp(1) + jc(1) ) * ray_ds / nsteps
                              endif
-                             if(dtau1.gt.1.d-6) then
-                                xp = exp(-dtau1)
-                                e0 = 1.d0 - xp
-                                e1 = dtau1 - e0
-                                bx = e1 / dtau1
-                                ax = e0 - bx
-                             else
-                                ax = 0.5d0 * dtau1
-                                bx = 0.5d0 * dtau1
-                                xp = 1.d0 - dtau1 
-                             endif
+                             call camera_rt2_weights(dtau1,ax,bx,xp)
                              if(camera_stokesvector) then
                                 if(dtau1.gt.1e-9) then
                                    qdr(1:4) = ax * sp(1:4) + bx * sc(1:4)
@@ -4343,27 +4312,7 @@ subroutine camera_serial_raytrace(nrfreq,inu0,inu1,x,y,z,dx,dy,dz,distance,   &
                        else
                           theomax(1)   = 0.5d0 * ( jnu_prev(1) + jnu_curr(1) ) * ray_ds
                        endif
-                       if(dtau1.le.1.d-6) then
-                          ax = 0.5d0 * dtau1
-                          bx = 0.5d0 * dtau1
-                          xp = 1.d0 - dtau1
-                       elseif(dtau1.le.1.d-3) then
-                          bx = dtau1 * (0.5d0 - dtau1*(0.16666666666666666d0 - dtau1*(0.041666666666666664d0 - &
-                               dtau1*(0.0083333333333333332d0 - dtau1*0.0013888888888888889d0))))
-                          ax = dtau1 * (0.5d0 - dtau1*(0.33333333333333331d0 - dtau1*(0.125d0 - &
-                               dtau1*(0.033333333333333333d0 - dtau1*0.0069444444444444441d0))))
-                          xp = 1.d0 - (ax + bx)
-                       elseif(dtau1.gt.710.d0) then
-                          xp = 0.d0
-                          bx = (dtau1 - 1.d0) / dtau1
-                          ax = 1.d0 - bx
-                       else
-                          xp = exp(-dtau1)
-                          e0 = 1.d0 - xp
-                          e1 = dtau1 - e0
-                          bx = e1 / dtau1
-                          ax = e0 - bx
-                       endif
+                       call camera_rt2_weights(dtau1,ax,bx,xp)
                        if(camera_stokesvector) then
                           if(dtau1.gt.1e-9) then
                              qdr(1:4) = ax * snu_prev(1:4) + bx * snu_curr(1:4)
